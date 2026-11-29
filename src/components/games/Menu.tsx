@@ -776,6 +776,12 @@ export function Menu({
               playerCloudStats,
             )}
             unlockedMedals={playerProfile?.unlockedMedals ?? []}
+            playerProfile={playerProfile ?? null}
+            playerStats={
+              Array.isArray(playerCloudStats)
+                ? (playerCloudStats as import("@/lib/playfab").GameStatRow[])
+                : []
+            }
             stageRecord={getGameStageRecord(selectedGameForDetail.id, stageId, gameRecords)}
             stageName={playerProfile ? undefined : "1ª Etapa (5º ano)"}
             isGuest={!playerProfile}

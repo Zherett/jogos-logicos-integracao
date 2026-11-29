@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   Dialog,
   DialogContent,
@@ -14,6 +14,7 @@ import {
   Sparkles,
   Gamepad2,
   CheckCircle2,
+  CheckCircle,
   HelpCircle,
   Lightbulb,
   KeyRound,
@@ -27,12 +28,20 @@ import type { GameId } from "@/lib/game-storage";
 import type { StageGameRecord, RecordHolder } from "@/lib/game-records";
 import { getGameInstructions } from "@/lib/game-instructions";
 import {
+  calculateMedalProgress,
   getGameMedalsProgress,
   getMedalProgressStyle,
+  RARITY_INFO,
+  type MedalDefinition,
   type PlayerUnlockedMedal,
 } from "@/lib/medals-catalog";
+import { MEDAL_POINTS_REWARDS } from "@/lib/career-points";
 import { loadAdminConfig } from "@/lib/game-codes";
 import { loadSpecialEvents, loadRecurringEvents } from "@/lib/custom-events";
+import { loadRegistryReadOnly, type GameStatRow, type PlayerProfile } from "@/lib/playfab";
+import { getCachedMedalPioneers } from "@/lib/medal-pioneers";
+import { MedalIcon } from "./MedalIcon";
+import { MedalDetailModal } from "./MedalDetailModal";
 
 interface GameDetailDialogProps {
   game: GameRegistration | null;
@@ -41,6 +50,8 @@ interface GameDetailDialogProps {
   onPlay: (gameId: GameId) => void;
   personalStats: { bestScore: number; bestLevel: number; plays?: number };
   unlockedMedals?: Array<string | PlayerUnlockedMedal>;
+  playerProfile?: PlayerProfile | null;
+  playerStats?: GameStatRow[];
   stageRecord?: StageGameRecord | null;
   stageName?: string;
   isUnlocked?: boolean;
@@ -57,6 +68,8 @@ export function GameDetailDialog({
   onPlay,
   personalStats,
   unlockedMedals = [],
+  playerProfile = null,
+  playerStats = [],
   stageRecord,
   stageName,
   isUnlocked = true,
@@ -66,23 +79,82 @@ export function GameDetailDialog({
   isGuest = false,
 }: GameDetailDialogProps) {
   const [expandedDetails, setExpandedDetails] = useState(false);
+  const [medalsModalOpen, setMedalsModalOpen] = useState(false);
+  const [selectedMedal, setSelectedMedal] = useState<MedalDefinition | null>(null);
 
   useEffect(() => {
     if (open) {
       setExpandedDetails(false);
+      setMedalsModalOpen(false);
+      setSelectedMedal(null);
     }
   }, [open, game?.id]);
+
+  const cfg = loadAdminConfig();
+  const events = useMemo(() => [...loadSpecialEvents(), ...loadRecurringEvents()], [open, game?.id]);
+
+  const gameMedalsProgress = useMemo(() => {
+    if (!game) {
+      return { total: 0, earned: 0, remaining: 0, medals: [] as MedalDefinition[] };
+    }
+    return getGameMedalsProgress(game.id, unlockedMedals, cfg.customMedals, events);
+  }, [game, unlockedMedals, cfg.customMedals, events]);
+
+  const unlockedMap = useMemo(() => {
+    const map = new Map<string, PlayerUnlockedMedal>();
+    for (const entry of unlockedMedals) {
+      if (typeof entry === "string") {
+        if (entry) map.set(entry, { medalId: entry, unlockedAt: "" });
+      } else if (entry?.medalId) {
+        map.set(entry.medalId, entry);
+      }
+    }
+    return map;
+  }, [unlockedMedals]);
+
+  const pioneers = useMemo(() => {
+    if (!medalsModalOpen) return {};
+    try {
+      const reg = loadRegistryReadOnly();
+      const players = Object.values(reg)
+        .map((a) => a?.profile)
+        .filter((p): p is PlayerProfile => Boolean(p));
+      return getCachedMedalPioneers(players) ?? {};
+    } catch {
+      return getCachedMedalPioneers() ?? {};
+    }
+  }, [medalsModalOpen, playerProfile?.id, unlockedMedals]);
+
+  const sortedGameMedals = useMemo(() => {
+    if (!medalsModalOpen || !game) return [];
+    return gameMedalsProgress.medals
+      .map((medal) => ({
+        medal,
+        unlocked: unlockedMap.get(medal.id) ?? null,
+        progress: calculateMedalProgress(medal, playerProfile, playerStats),
+      }))
+      .sort((a, b) => {
+        const aUnlocked = Boolean(a.unlocked);
+        const bUnlocked = Boolean(b.unlocked);
+        if (aUnlocked && !bUnlocked) return -1;
+        if (!aUnlocked && bUnlocked) return 1;
+        if (!aUnlocked && !bUnlocked && b.progress.percent !== a.progress.percent) {
+          return b.progress.percent - a.progress.percent;
+        }
+        return a.medal.title.localeCompare(b.medal.title, "pt-BR");
+      });
+  }, [medalsModalOpen, game, gameMedalsProgress.medals, unlockedMap, playerProfile, playerStats]);
+
+  const selectedMedalEntry = useMemo(
+    () => (selectedMedal ? sortedGameMedals.find((e) => e.medal.id === selectedMedal.id) ?? null : null),
+    [selectedMedal, sortedGameMedals],
+  );
 
   if (!game) return null;
 
   const instructions = getGameInstructions(game.id);
-  const cfg = loadAdminConfig();
-  const events = [...loadSpecialEvents(), ...loadRecurringEvents()];
-  const {
-    total: totalGameMedals,
-    earned: earnedGameMedals,
-    remaining: remainingGameMedals,
-  } = getGameMedalsProgress(game.id, unlockedMedals, cfg.customMedals, events);
+  const { total: totalGameMedals, earned: earnedGameMedals } = gameMedalsProgress;
+  const medalStyle = getMedalProgressStyle(earnedGameMedals, totalGameMedals);
   const playsCount = personalStats.plays ?? 0;
 
   function handleStartPlay() {
@@ -95,78 +167,113 @@ export function GameDetailDialog({
     onOpenCodeGate?.();
   }
 
+  const medalsBadgeButton = (
+    <button
+      type="button"
+      onClick={() => setMedalsModalOpen(true)}
+      aria-label={`Ver medalhas de ${game.title}: ${earnedGameMedals} de ${totalGameMedals}`}
+      title="Clique para ver todas as medalhas deste jogo e seu progresso"
+      className={`shrink-0 inline-flex flex-col items-center justify-center rounded-2xl border px-3 py-2 min-w-[68px] transition-all cursor-pointer hover:scale-[1.04] active:scale-95 ${medalStyle.cardClass}`}
+    >
+      <Award className={`h-4 w-4 ${medalStyle.textClass}`} />
+      <div className={`mt-0.5 flex items-baseline justify-center gap-0.5 leading-none ${medalStyle.textClass}`}>
+        <span className="font-display text-base sm:text-lg font-black">
+          {earnedGameMedals}
+        </span>
+        <span className="text-[11px] sm:text-xs font-extrabold opacity-80">
+          /{totalGameMedals}
+        </span>
+      </div>
+    </button>
+  );
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto p-4 sm:p-6 rounded-3xl border-2 border-primary/30 shadow-2xl">
-        <DialogHeader className="space-y-3 text-left">
-          {/* Topo: Ícone grande + Título + Subtítulo + Medalhas do Jogo */}
-          <div className="flex flex-wrap items-start justify-between gap-3 pr-6">
-            <div className="flex items-center gap-3.5 sm:gap-4 min-w-0 flex-1">
-              <div
-                className={`grid h-16 w-16 sm:h-20 sm:w-20 shrink-0 place-items-center rounded-2xl bg-gradient-to-br ${game.gradient} text-white shadow-lg ring-4 ring-primary/10`}
-              >
-                {React.isValidElement(game.icon)
-                  ? React.cloneElement(game.icon as React.ReactElement<{ className?: string }>, {
-                      className: "h-9 w-9 sm:h-11 sm:w-11",
-                    })
-                  : game.icon}
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto p-4 sm:p-6 rounded-3xl border-2 border-primary/30 shadow-2xl">
+          <DialogHeader className="space-y-3 text-left">
+            {/* Mobile (< sm): Ícone maior à esquerda + Medalhas encaixadas abaixo do X à direita; Título + Descrição completa embaixo */}
+            <div className="flex flex-col gap-3 sm:hidden">
+              <div className="flex items-start justify-between gap-3">
+                <div
+                  className={`grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-gradient-to-br ${game.gradient} text-white shadow-lg ring-4 ring-primary/10`}
+                >
+                  {React.isValidElement(game.icon)
+                    ? React.cloneElement(game.icon as React.ReactElement<{ className?: string }>, {
+                        className: "h-11 w-11",
+                      })
+                    : game.icon}
+                </div>
+
+                <div className="pt-6">
+                  {medalsBadgeButton}
+                </div>
               </div>
 
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2 mb-1">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 border border-primary/30 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-primary">
-                    <Gamepad2 className="h-3 w-3" /> Desafio Educativo
-                  </span>
-                  {!isUnlocked && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                      <KeyRound className="h-3 w-3" /> Bloqueado por Código
-                    </span>
-                  )}
-                  {isLevelLocked && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[10px] font-black uppercase text-amber-600 dark:text-amber-400">
-                      <Lock className="h-3 w-3" /> Requer Nível {requiredLevel}
-                    </span>
-                  )}
-                </div>
-                <DialogTitle className="font-display text-2xl sm:text-3xl font-black text-foreground tracking-tight">
+              <div className="min-w-0 space-y-1">
+                {(!isUnlocked || isLevelLocked) && (
+                  <div className="flex flex-wrap items-center gap-2 mb-1">
+                    {!isUnlocked && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                        <KeyRound className="h-3 w-3" /> Bloqueado por Código
+                      </span>
+                    )}
+                    {isLevelLocked && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[10px] font-black uppercase text-amber-600 dark:text-amber-400">
+                        <Lock className="h-3 w-3" /> Requer Nível {requiredLevel}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <DialogTitle className="font-display text-2xl font-black text-foreground tracking-tight leading-tight">
                   {game.title}
                 </DialogTitle>
-                <DialogDescription className="text-xs sm:text-sm text-muted-foreground font-medium line-clamp-2 mt-0.5">
+                <DialogDescription className="text-xs text-muted-foreground font-medium leading-relaxed">
                   {game.subtitle}
                 </DialogDescription>
               </div>
             </div>
 
-            {/* Indicador não clicável: Medalhas do Jogo (Laranja -> Amarelo Claro -> Verde) */}
-            {(() => {
-              const medalStyle = getMedalProgressStyle(earnedGameMedals, totalGameMedals);
-              return (
+            {/* Desktop (sm+): Layout horizontal limpo com Ícone + Título/Descrição + Medalhas compactas */}
+            <div className="hidden sm:flex items-center justify-between gap-4 pr-7">
+              <div className="flex items-center gap-4 min-w-0 flex-1">
                 <div
-                  className={`shrink-0 rounded-2xl border px-3 py-2 text-right select-none transition-colors ${medalStyle.cardClass}`}
+                  className={`grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-gradient-to-br ${game.gradient} text-white shadow-lg ring-4 ring-primary/10`}
                 >
-                  <div
-                    className={`flex items-center justify-end gap-1 text-[10px] font-black uppercase tracking-wider ${medalStyle.textClass}`}
-                  >
-                    <Award className="h-3.5 w-3.5" /> Medalhas do Jogo
-                  </div>
-                  <div className={`mt-0.5 flex items-baseline justify-end gap-1 ${medalStyle.textClass}`}>
-                    <span className="font-display text-lg font-black">
-                      {earnedGameMedals}
-                    </span>
-                    <span className="text-xs font-extrabold opacity-80">
-                      / {totalGameMedals}
-                    </span>
-                  </div>
-                  <div className={`text-[10px] font-semibold ${medalStyle.tier === "complete" ? medalStyle.textClass : "text-muted-foreground"}`}>
-                    {remainingGameMedals === 0
-                      ? "Todas conquistadas!"
-                      : `Faltam ${remainingGameMedals}`}
-                  </div>
+                  {React.isValidElement(game.icon)
+                    ? React.cloneElement(game.icon as React.ReactElement<{ className?: string }>, {
+                        className: "h-11 w-11",
+                      })
+                    : game.icon}
                 </div>
-              );
-            })()}
-          </div>
-        </DialogHeader>
+
+                <div className="min-w-0 flex-1">
+                  {(!isUnlocked || isLevelLocked) && (
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                      {!isUnlocked && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                          <KeyRound className="h-3 w-3" /> Bloqueado por Código
+                        </span>
+                      )}
+                      {isLevelLocked && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[10px] font-black uppercase text-amber-600 dark:text-amber-400">
+                          <Lock className="h-3 w-3" /> Requer Nível {requiredLevel}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <DialogTitle className="font-display text-3xl font-black text-foreground tracking-tight leading-tight">
+                    {game.title}
+                  </DialogTitle>
+                  <DialogDescription className="text-sm text-muted-foreground font-medium leading-relaxed mt-0.5">
+                    {game.subtitle}
+                  </DialogDescription>
+                </div>
+              </div>
+
+              {medalsBadgeButton}
+            </div>
+          </DialogHeader>
 
         <div className="space-y-4 pt-2">
           {/* 1. Estatísticas: Recorde Pessoal (2 subcontainers) x Recorde da Plataforma */}
@@ -377,5 +484,183 @@ export function GameDetailDialog({
         </div>
       </DialogContent>
     </Dialog>
+
+    {/* Submodal: Lista de Medalhas deste Jogo */}
+    <Dialog open={medalsModalOpen} onOpenChange={setMedalsModalOpen}>
+      <DialogContent className="max-w-2xl max-h-[88vh] flex flex-col overflow-hidden p-4 sm:p-6 rounded-3xl border-2 border-primary/30 shadow-2xl">
+        <DialogHeader className="shrink-0 space-y-1.5 text-left pr-6">
+          <div className="flex items-center gap-2.5">
+            <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border ${medalStyle.cardClass}`}>
+              <Award className={`h-5 w-5 ${medalStyle.textClass}`} />
+            </div>
+            <div className="min-w-0">
+              <DialogTitle className="font-display text-lg sm:text-xl font-black text-foreground truncate">
+                Medalhas — {game.title}
+              </DialogTitle>
+              <DialogDescription className="text-xs font-semibold text-muted-foreground">
+                {earnedGameMedals} de {totalGameMedals} conquistadas • Clique em uma medalha para ver os detalhes
+              </DialogDescription>
+            </div>
+          </div>
+        </DialogHeader>
+
+        {isGuest && (
+          <div className="shrink-0 rounded-2xl border border-sky-400/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-800 dark:text-sky-300 font-medium">
+            💡 Entre na sua conta de aluno para acompanhar seu progresso e desbloquear estas medalhas.
+          </div>
+        )}
+
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1 pt-1">
+          {sortedGameMedals.length === 0 ? (
+            <div className="rounded-2xl border bg-secondary/20 p-6 text-center text-xs text-muted-foreground">
+              Nenhuma medalha cadastrada para este jogo ainda.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {sortedGameMedals.map(({ medal: m, unlocked, progress }) => {
+                const isMedalUnlocked = Boolean(unlocked);
+                const isSecretLocked = Boolean(m.isSecret && !isMedalUnlocked);
+                const isSecretRevealed = Boolean(m.isSecret && isMedalUnlocked);
+                const rarity = RARITY_INFO[m.rarity];
+                const stackCount = unlocked?.count ?? 1;
+                const showStackBadge = isMedalUnlocked && (m.isStackable || stackCount > 1);
+
+                return (
+                  <div
+                    key={m.id}
+                    onClick={() => setSelectedMedal(m)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedMedal(m);
+                      }
+                    }}
+                    className={`group relative flex flex-col justify-between rounded-2xl border-2 p-3 transition-all cursor-pointer hover:scale-[1.01] active:scale-95 ${
+                      isSecretRevealed
+                        ? "bg-card border-emerald-400 ring-2 ring-emerald-400/80 shadow-[0_0_20px_rgba(34,197,94,0.8)] animate-pulse"
+                        : isMedalUnlocked
+                          ? `bg-card ${rarity.neonBorderClass}`
+                          : isSecretLocked
+                            ? "border-dashed border-amber-500/30 bg-secondary/15 hover:border-amber-500/60"
+                            : "border-border/50 bg-secondary/20 hover:border-border hover:bg-secondary/40"
+                    }`}
+                    style={
+                      isSecretRevealed
+                        ? { boxShadow: "0 0 20px rgba(34, 197, 94, 0.8), inset 0 0 10px rgba(34, 197, 94, 0.25)" }
+                        : undefined
+                    }
+                    role="button"
+                    tabIndex={0}
+                  >
+                    {showStackBadge && (
+                      <span
+                        className="absolute -top-2.5 -right-2.5 flex h-6 min-w-6 px-1.5 items-center justify-center rounded-full bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 font-mono text-[11px] font-black border-2 border-background shadow-md z-10"
+                        title={`${stackCount}x medalha(s) conquistada(s)`}
+                      >
+                        {stackCount}
+                      </span>
+                    )}
+
+                    <div className="flex items-start gap-2.5">
+                      <div
+                        className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border ${
+                          isSecretRevealed
+                            ? "border-emerald-400 bg-emerald-950/40 text-emerald-400 shadow-[0_0_12px_rgba(34,197,94,0.6)] animate-pulse"
+                            : isMedalUnlocked
+                              ? rarity.badgeBgClass
+                              : isSecretLocked
+                                ? "border-amber-500/30 bg-amber-500/10 text-amber-500"
+                                : "bg-muted text-muted-foreground border-border"
+                        }`}
+                      >
+                        {isMedalUnlocked ? (
+                          <div className={isSecretRevealed ? "text-emerald-400" : rarity.textColor}>
+                            <MedalIcon name={m.iconName} className="h-5 w-5" />
+                          </div>
+                        ) : isSecretLocked ? (
+                          <HelpCircle className="h-5 w-5 text-amber-500 animate-pulse" />
+                        ) : (
+                          <MedalIcon name={m.iconName} className="h-5 w-5 opacity-40" />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[9px] font-black uppercase tracking-wider ${
+                                isMedalUnlocked
+                                  ? rarity.textColor
+                                  : isSecretLocked
+                                    ? "text-amber-500"
+                                    : "text-muted-foreground"
+                              }`}
+                            >
+                              {isSecretLocked ? "Secreta" : rarity.label}
+                            </span>
+                            <span className="text-[9px] font-extrabold text-amber-500">
+                              {isSecretLocked ? "+?? pts" : `+${MEDAL_POINTS_REWARDS[m.rarity] ?? 20} pts`}
+                            </span>
+                          </div>
+                          {isMedalUnlocked ? (
+                            <span className="flex items-center gap-1 text-[9px] font-extrabold text-emerald-500">
+                              <CheckCircle className="h-3 w-3" />
+                              {showStackBadge ? `${stackCount}x Obtida` : "Obtida"}
+                            </span>
+                          ) : isSecretLocked ? (
+                            <span className="text-[10px] font-black text-amber-500">?</span>
+                          ) : (
+                            <span className="text-[9px] font-bold text-muted-foreground">
+                              {progress.percent}%
+                            </span>
+                          )}
+                        </div>
+                        <h5 className="truncate font-display text-xs font-black text-foreground">
+                          {isSecretLocked ? "Medalha Secreta" : m.title}
+                        </h5>
+                        <p className="line-clamp-2 text-[10px] text-muted-foreground leading-tight mt-0.5">
+                          {isSecretLocked
+                            ? "Medalha secreta. Jogue e descubra como conquistá-la!"
+                            : m.description}
+                        </p>
+                      </div>
+                    </div>
+
+                    {!isMedalUnlocked && !isSecretLocked && (progress.percent > 0 || progress.progressText) && (
+                      <div className="mt-2 space-y-1">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full rounded-full bg-primary transition-all duration-300"
+                            style={{ width: `${progress.percent}%` }}
+                          />
+                        </div>
+                        {progress.progressText && (
+                          <p className="truncate text-[9px] font-medium text-muted-foreground">
+                            {progress.progressText}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+
+    <MedalDetailModal
+      open={Boolean(selectedMedal)}
+      onOpenChange={(v) => {
+        if (!v) setSelectedMedal(null);
+      }}
+      medal={selectedMedal}
+      unlockedInfo={selectedMedalEntry?.unlocked}
+      pioneer={selectedMedal ? (pioneers[selectedMedal.id] ?? null) : null}
+      progressText={selectedMedalEntry?.progress.progressText}
+      percentComplete={selectedMedalEntry?.progress.percent ?? 0}
+    />
+    </>
   );
 }

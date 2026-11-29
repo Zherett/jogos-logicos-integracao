@@ -7,7 +7,6 @@ import {
   RotateCcw,
   ArrowLeft,
   Home,
-  Settings,
   Zap,
   X,
 } from "lucide-react";
@@ -45,7 +44,6 @@ export function ResultPanel({
   xpFormula,
   onReplay,
   onMenu,
-  onChangeSettings,
 }: Props) {
   const total = correct + wrong;
   const pct = total === 0 ? 0 : Math.round((correct / total) * 100);
@@ -184,11 +182,6 @@ export function ResultPanel({
           <RotateCcw className="mr-2 h-5 w-5" />{" "}
           {mode === "torneio_semanal" ? "Treinar novamente (Modo Casual)" : "Jogar novamente"}
         </Button>
-        {onChangeSettings && (
-          <Button size="lg" variant="outline" className="flex-1 h-14 text-base font-bold" onClick={onChangeSettings}>
-            <Settings className="mr-2 h-5 w-5" /> Alterar
-          </Button>
-        )}
         <Button size="lg" variant="secondary" className="flex-1 h-14 text-base font-bold" onClick={handleBackToContext}>
           {isRankedMode ? (
             <>
