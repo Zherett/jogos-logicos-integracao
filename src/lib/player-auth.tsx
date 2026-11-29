@@ -16,8 +16,10 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { onMatchSaved, type GameId } from "./game-storage";
+import { GAME_NAMES, onMatchSaved, type GameId } from "./game-storage";
 import { hasSyncedGameRecordsFromCloud, recordGameStageScore } from "./game-records";
+import { RECORD_STAGE_MAX_POINTS } from "./career-points";
+import { dispatchProgressionCelebration } from "./progression-celebrations";
 import { stageForPlayer } from "./player-profile";
 import {
   loadAdminConfig,
@@ -432,6 +434,18 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
           achievedAt: match.at ?? Date.now(),
         });
         brokeStageRecord = Boolean(stageRecRes?.isNewRecord && hasSyncedGameRecordsFromCloud());
+        if (brokeStageRecord && stageRecRes) {
+          dispatchProgressionCelebration({
+            kind: "new_record",
+            gameId: id,
+            gameName: GAME_NAMES[id] ?? id,
+            previousScore: stageRecRes.previousScore,
+            newScore: match.score,
+            previousHolderNicks: stageRecRes.previousHolders.map((h) => h.nick),
+            playerNick: profile.nick,
+            bonusCareerPoints: RECORD_STAGE_MAX_POINTS,
+          });
+        }
       }
       void recordMatch({
         gameId: id,

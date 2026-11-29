@@ -970,3 +970,99 @@ export function playRewardClaimSound() {
     /* ignore */
   }
 }
+
+/** Som brilhante de subida de nível (Level-Up). */
+export function playLevelUpSound() {
+  if (isSoundMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.075;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = idx >= 3 ? "sine" : "triangle";
+      osc.frequency.setValueAtTime(freq, t);
+      const dur = idx === notes.length - 1 ? 0.52 : 0.24;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(idx === notes.length - 1 ? 0.13 : 0.09, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Som triunfante de subida de rank na Ranqueada (Rank-Up). */
+export function playRankUpSound() {
+  if (isSoundMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const sequence = [
+      { freq: 440, delay: 0, dur: 0.16, type: "triangle" as OscillatorType, vol: 0.1 },
+      { freq: 554.37, delay: 0.09, dur: 0.18, type: "triangle" as OscillatorType, vol: 0.1 },
+      { freq: 659.25, delay: 0.18, dur: 0.2, type: "triangle" as OscillatorType, vol: 0.11 },
+      { freq: 880, delay: 0.28, dur: 0.55, type: "sine" as OscillatorType, vol: 0.14 },
+      { freq: 1108.73, delay: 0.31, dur: 0.52, type: "sine" as OscillatorType, vol: 0.08 },
+      { freq: 1318.51, delay: 0.34, dur: 0.5, type: "sine" as OscillatorType, vol: 0.07 },
+    ];
+    sequence.forEach(({ freq, delay, dur, type, vol }) => {
+      const t = now + delay;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(vol, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Fanfarra épica diferenciada para Novo Recorde de Jogo. */
+export function playNewRecordSound() {
+  if (isSoundMuted()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const fanfare = [
+      { freq: 587.33, delay: 0, dur: 0.14, type: "sawtooth" as OscillatorType, vol: 0.06 },
+      { freq: 739.99, delay: 0.1, dur: 0.14, type: "sawtooth" as OscillatorType, vol: 0.06 },
+      { freq: 880, delay: 0.2, dur: 0.16, type: "triangle" as OscillatorType, vol: 0.11 },
+      { freq: 1174.66, delay: 0.32, dur: 0.65, type: "triangle" as OscillatorType, vol: 0.14 },
+      { freq: 1479.98, delay: 0.35, dur: 0.62, type: "sine" as OscillatorType, vol: 0.09 },
+      { freq: 1760, delay: 0.38, dur: 0.6, type: "sine" as OscillatorType, vol: 0.08 },
+    ];
+    fanfare.forEach(({ freq, delay, dur, type, vol }) => {
+      const t = now + delay;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(vol, t + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.03);
+    });
+  } catch {
+    /* ignore */
+  }
+}

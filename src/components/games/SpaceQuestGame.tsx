@@ -1351,6 +1351,15 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
                   const auraCfg = AURA_CONFIGS[item.data.aura];
                   const isTarget = item.instanceId === activeTargetId && !item.isDestroying;
 
+                  const isLeftLane = item.laneXPercent < 40;
+                  const isRightLane = item.laneXPercent > 60;
+                  const isLongPrompt = item.data.prompt.length > 16;
+                  const positionStyle: React.CSSProperties = isLeftLane
+                    ? { left: "2%", top: `${item.yPercent}%`, maxWidth: "47%" }
+                    : isRightLane
+                      ? { right: "2%", top: `${item.yPercent}%`, maxWidth: "47%" }
+                      : { left: "50%", top: `${item.yPercent}%`, maxWidth: "94%" };
+
                   return (
                     <div
                       key={item.instanceId}
@@ -1360,26 +1369,25 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
                           setActiveTargetId(item.instanceId);
                         }
                       }}
-                      className={`absolute -translate-x-1/2 cursor-pointer select-none will-change-[top] ${
+                      className={`absolute cursor-pointer select-none will-change-[top] ${
+                        !isLeftLane && !isRightLane ? "-translate-x-1/2" : ""
+                      } ${
                         item.isDestroying
                           ? "pointer-events-none"
                           : isTarget
                             ? "z-20"
                             : "z-10"
                       }`}
-                      style={{
-                        left: `${item.laneXPercent}%`,
-                        top: `${item.yPercent}%`,
-                      }}
+                      style={positionStyle}
                     >
                       <div
-                        className={`relative flex flex-col items-center rounded-2xl border-2 px-4 py-2.5 shadow-2xl transition-[transform,opacity] duration-150 ${
+                        className={`relative flex flex-col items-center rounded-2xl border-2 px-2.5 sm:px-4 py-2 sm:py-2.5 shadow-2xl transition-[transform,opacity] duration-150 ${
                           auraCfg.borderClass
                         } ${
                           item.isDestroying
                             ? "scale-90 opacity-20"
                             : isTarget
-                              ? "scale-105 ring-2 ring-sky-300 ring-offset-2 ring-offset-neutral-950"
+                              ? "scale-[1.03] ring-2 ring-sky-300 ring-offset-2 ring-offset-neutral-950"
                               : "opacity-90 hover:opacity-100"
                         }`}
                         style={{
@@ -1388,13 +1396,17 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
                       >
                         {/* Aura & Bonus Badge */}
                         {item.data.aura !== "normal" && (
-                          <span className="absolute -top-3.5 px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-slate-950 border border-white/40 text-amber-300 shadow-md">
+                          <span className="absolute -top-3.5 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-slate-950 border border-white/40 text-amber-300 shadow-md whitespace-nowrap">
                             {auraCfg.badgeLabel}
                           </span>
                         )}
 
                         {/* Operation Prompt text */}
-                        <span className="font-mono text-base sm:text-xl font-black text-white tracking-wide drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
+                        <span
+                          className={`font-mono font-black text-white tracking-wide text-center whitespace-normal break-words leading-snug drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)] ${
+                            isLongPrompt ? "text-xs sm:text-base" : "text-sm sm:text-xl"
+                          }`}
+                        >
                           {item.data.prompt}
                         </span>
 
@@ -1554,10 +1566,10 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
               <div className="relative z-20 w-full h-[105px] min-h-[105px] max-h-[105px] flex flex-col justify-center items-center rounded-2xl bg-slate-950/90 border border-sky-500/20 px-3 py-1 shadow-2xl">
                 {currentTarget ? (
                   <div className="w-full flex flex-col items-center justify-center h-full animate-in fade-in duration-100">
-                    <div className="text-[11px] font-bold text-sky-300 flex items-center gap-1.5 mb-1.5 bg-slate-900/80 px-3 py-0.5 rounded-full border border-sky-400/30 shadow-xs">
-                      <Target className="h-3.5 w-3.5 text-sky-400 animate-spin" />
+                    <div className="text-[11px] font-bold text-sky-300 flex flex-wrap items-center justify-center gap-1.5 mb-1.5 bg-slate-900/80 px-3 py-1 rounded-2xl border border-sky-400/30 shadow-xs max-w-full text-center">
+                      <Target className="h-3.5 w-3.5 shrink-0 text-sky-400 animate-spin" />
                       <span>Alvo na Mira:</span>
-                      <b className="text-white font-mono text-sm">{currentTarget.data.prompt}</b>
+                      <b className="text-white font-mono text-xs sm:text-sm break-words">{currentTarget.data.prompt}</b>
                     </div>
 
                     {/* Botões de Ação: V/F ou Alternativas Numéricas */}

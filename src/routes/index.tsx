@@ -64,10 +64,15 @@ import {
   usePresenceTracker,
 } from "@/lib/presence";
 import {
+  getTournamentRank,
   getWeekInfo,
   recordWeeklyTournamentAttempt,
   resolveWeeklyTournamentGame,
 } from "@/lib/weekly-tournament";
+import {
+  detectRankUpTransition,
+  dispatchProgressionCelebration,
+} from "@/lib/progression-celebrations";
 import { awardCareerPoints, RECORD_STAGE_MAX_POINTS } from "@/lib/career-points";
 import {
   getActiveAccount,
@@ -78,6 +83,7 @@ import {
 import integracaoPreto from "@/assets/integracao-preto.jpg";
 import semed from "@/assets/semed.png";
 import {
+  computeMatchDisplayXp,
   isAdminOrTestAccount,
   isMatchVictory,
   isX1WindowOpen,
@@ -135,6 +141,10 @@ function Index() {
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [activeX1Room, setActiveX1Room] = useState<X1Room | null>(null);
   const [activeRankedGameId, setActiveRankedGameId] = useState<GameId | null>(null);
+  const [pendingDetailGameId, setPendingDetailGameId] = useState<GameId | null>(null);
+  const resultBackTargetRef = useRef<
+    { target: "home" } | { target: "ranked" } | { target: "game_detail"; gameId: GameId } | null
+  >(null);
   const [confirmAbandonOpen, setConfirmAbandonOpen] = useState(false);
   const [incomingInvite, setIncomingInvite] = useState<X1DirectInvite | null>(null);
   const [rejectNotice, setRejectNotice] = useState<string | null>(null);
@@ -186,6 +196,8 @@ function Index() {
         if (!hasSyncedGameRecordsFromCloud()) {
           await syncGameRecordsWithPlayFab(undefined, true).catch(() => null);
         }
+        const prevTournamentPoints = Math.max(0, Math.floor(auth.profile.tournamentPoints ?? 0));
+        const prevRankId = getTournamentRank(prevTournamentPoints).currentRank.id;
         const stageRecRes = recordGameStageScore({
           gameId: gId,
           stage: pStage,
@@ -203,6 +215,16 @@ function Index() {
           wrong,
         });
         const wonRanked = isMatchVictory(safeScore, correct, wrong);
+        const xpDisplay = computeMatchDisplayXp({
+          score: safeScore,
+          correct,
+          wrong,
+          level,
+          gameId: gId,
+          mode: "torneio_semanal",
+          currentDailyXp: auth.profile.dailyXp,
+          dailyXpDate: auth.profile.dailyXpDate,
+        });
         await auth.recordMatch({
           gameId: gId,
           mode: "torneio_semanal",
@@ -214,8 +236,30 @@ function Index() {
           tournamentPoints: attemptRes.newTournamentPoints,
           tournamentRankId: attemptRes.currentRank.id,
         });
+        // Dispara celebração 3D de subida de rank se avançou na tabela ranqueada
+        const rankUpPayload = detectRankUpTransition({
+          previousRankId: prevRankId,
+          nextRankId: attemptRes.currentRank.id,
+          previousPoints: prevTournamentPoints,
+          newPoints: attemptRes.newTournamentPoints,
+          earnedRankedPoints: attemptRes.pointsDelta,
+          earnedXp: xpDisplay.finalXp,
+        });
+        if (rankUpPayload) {
+          dispatchProgressionCelebration(rankUpPayload);
+        }
         // Persiste os +50 pontos de Novo Recorde da Etapa APÓS auth.recordMatch apenas após sync remoto confirmado
         if (stageRecRes.isNewRecord && hasSyncedGameRecordsFromCloud()) {
+          dispatchProgressionCelebration({
+            kind: "new_record",
+            gameId: gId,
+            gameName: GAME_NAMES[gId] ?? gId,
+            previousScore: stageRecRes.previousScore,
+            newScore: safeScore,
+            previousHolderNicks: stageRecRes.previousHolders.map((h) => h.nick),
+            playerNick: auth.profile.nick,
+            bonusCareerPoints: RECORD_STAGE_MAX_POINTS,
+          });
           const liveProfile = getActiveAccount()?.profile;
           if (liveProfile) {
             awardCareerPoints(
@@ -501,10 +545,36 @@ function Index() {
     ? Math.max(0, auth.profile?.dailyTournamentEntries ?? 0)
     : 0;
 
+  useEffect(() => {
+    function handleResultBackTarget(e: Event) {
+      const custom = e as CustomEvent<
+        { target: "home" } | { target: "ranked" } | { target: "game_detail"; gameId: GameId }
+      >;
+      if (custom.detail) {
+        resultBackTargetRef.current = custom.detail;
+      }
+    }
+    window.addEventListener("desafios:result-back-target", handleResultBackTarget);
+    return () => window.removeEventListener("desafios:result-back-target", handleResultBackTarget);
+  }, []);
+
   const handleExitGame = () => {
     if (activeRankedGameId) {
+      resultBackTargetRef.current = null;
       setConfirmAbandonOpen(true);
+      return;
+    }
+    const backTarget = resultBackTargetRef.current;
+    resultBackTargetRef.current = null;
+    if (backTarget?.target === "ranked") {
+      setPendingDetailGameId(null);
+      setView("menu");
+      setTournamentOpen(true);
+    } else if (backTarget?.target === "game_detail") {
+      setPendingDetailGameId(backTarget.gameId);
+      setView("menu");
     } else {
+      setPendingDetailGameId(null);
       setView("menu");
     }
   };
@@ -587,6 +657,9 @@ function Index() {
           weeklyGameName={weeklyGameName}
           playerLevel={auth.profile?.level}
           playerProfile={auth.profile}
+          playerCloudStats={auth.stats}
+          initialDetailGameId={pendingDetailGameId}
+          onClearInitialDetailGame={() => setPendingDetailGameId(null)}
           noticeSlides={cfg.noticeSlides}
           enabledDefaultNotices={cfg.enabledDefaultNotices}
           hideAllDefaultNotices={cfg.hideAllDefaultNotices}

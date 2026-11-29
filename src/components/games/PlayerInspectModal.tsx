@@ -44,11 +44,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   adjustStudentProfileByAdmin,
+  getActiveAccount,
   getPlayerPublicProfile,
   moveStudentToTrash,
   restoreStudentFromTrash,
   permanentlyDeleteStudent,
   playfabCompleteInitialSchoolSetup,
+  syncActiveProfileChangeToPlayFab,
   syncSinglePlayerFromPlayFab,
   updateStudentProfileByAdmin,
   type PlayerProfile,
@@ -87,13 +89,17 @@ import { PresenceDot } from "./PresenceDot";
 import { PlayerActivityBadge } from "./PlayerActivityBadge";
 import { getLatestProfileActivityMs } from "@/lib/presence";
 import { TournamentRankBadge } from "./TournamentRankBadge";
+import { RankedPathTrack } from "./RankedPathTrack";
 import { StudentNameDisplay } from "./StudentNameDisplay";
+import type { RankedMilestoneReward } from "@/lib/game-codes";
 import {
+  claimRankedMilestoneReward,
   getTournamentRank,
   getTournamentStoreRecord,
   resolveCanonicalTournamentPoints,
   syncWeeklyTournamentWithPlayFab,
   upsertTournamentRecordForPlayer,
+  type TournamentRankId,
 } from "@/lib/weekly-tournament";
 
 interface Props {
@@ -159,6 +165,14 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
   const [adjReason, setAdjReason] = useState<string>("");
   const [adjSaving, setAdjSaving] = useState(false);
 
+  // Modal de acesso direto à Trilha Ranqueada (próprio perfil)
+  const [rankedPathOpen, setRankedPathOpen] = useState(false);
+  const [claimingRankedMilestone, setClaimingRankedMilestone] = useState(false);
+  const [rankedClaimFeedback, setRankedClaimFeedback] = useState<{
+    tone: "success" | "error";
+    text: string;
+  } | null>(null);
+
   useEffect(() => {
     if (open && playerId) {
       const found = getPlayerPublicProfile(playerId);
@@ -169,6 +183,8 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
       setConfirmNickInput("");
       setDeleteFeedback(null);
       setShowLedger(false);
+      setRankedPathOpen(false);
+      setRankedClaimFeedback(null);
       setInspectTab("perfil");
       if (found) {
         setSelfSchool(found.school || "Nenhuma");
@@ -268,6 +284,73 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
     maxAvailableGames: effProg.maxAvailableGames,
   });
   const isMe = auth.profile?.id === profile.id;
+  const rankedSeasonId = Math.max(1, Math.floor(Number(auth.adminConfig.rankedSeasonId) || 1));
+  const allowShopRewards = canAccessShopAndCustomization(auth.profile, auth.isAdmin, auth.adminConfig);
+  const allowCoinsRewards = Boolean(
+    auth.isAdmin ||
+      auth.adminConfig.rolloutFlags?.enableCoinsWalletForStudents ||
+      allowShopRewards,
+  );
+
+  async function handleClaimRankedMilestoneFromProfile(
+    rankId: TournamentRankId,
+    reward: RankedMilestoneReward,
+  ) {
+    if (!isMe || !profile || claimingRankedMilestone) return;
+    if (reward.type === "card_pack" && !allowShopRewards) {
+      setRankedClaimFeedback({
+        tone: "error",
+        text: "Pacotes de cartas da Trilha serão liberados assim que a Loja abrir para os alunos!",
+      });
+      return;
+    }
+    if (reward.type === "coins" && !allowCoinsRewards) {
+      setRankedClaimFeedback({
+        tone: "error",
+        text: "Recompensas em Moedas serão liberadas assim que a Carteira de Moedas abrir para os alunos!",
+      });
+      return;
+    }
+    setClaimingRankedMilestone(true);
+    setRankedClaimFeedback(null);
+    try {
+      await syncSinglePlayerFromPlayFab(profile.nickNormalized || profile.id).catch(() => null);
+      const liveProfile = getActiveAccount()?.profile ?? profile;
+      const res = claimRankedMilestoneReward({
+        profile: liveProfile,
+        rankId,
+        seasonId: rankedSeasonId,
+        reward,
+        currentPoints: Math.max(effectiveTournamentPoints, liveProfile.bestTournamentPoints ?? 0),
+        allowCoinsRewards,
+      });
+      if (!res.ok || !res.updatedProfile) {
+        setRankedClaimFeedback({
+          tone: "error",
+          text: res.error ?? "Não foi possível resgatar a recompensa.",
+        });
+        return;
+      }
+      await syncActiveProfileChangeToPlayFab(res.updatedProfile, { requireServerSync: true });
+      await auth.refresh();
+      setProfile({ ...res.updatedProfile });
+      setRankedClaimFeedback({
+        tone: "success",
+        text: "Recompensa resgatada e adicionada à sua conta!",
+      });
+      onStudentUpdated?.();
+    } catch (err) {
+      setRankedClaimFeedback({
+        tone: "error",
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : "Sem conexão ou sessão expirada. Faça login novamente para resgatar.",
+      });
+    } finally {
+      setClaimingRankedMilestone(false);
+    }
+  }
 
   async function handleApplyAdminAdjustment() {
     if (!profile || !adjAmount || !adjReason.trim()) return;
@@ -616,13 +699,36 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
 
             {/* Ícone da Ranqueada Ampliado à Direita (com Nome e Pontuação embaixo) */}
             <div className="shrink-0 flex flex-col items-center justify-center pl-1">
-              <TournamentRankBadge
-                points={effectiveTournamentPoints}
-                size="lg"
-                layout="vertical"
-                showLabel
-                showPoints
-              />
+              {isMe ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRankedClaimFeedback(null);
+                    setRankedPathOpen(true);
+                  }}
+                  className="group flex flex-col items-center rounded-2xl p-1.5 transition-all hover:bg-primary/10 hover:scale-[1.03] active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  title="Clique para abrir sua Trilha da Ranqueada"
+                >
+                  <TournamentRankBadge
+                    points={effectiveTournamentPoints}
+                    size="lg"
+                    layout="vertical"
+                    showLabel
+                    showPoints
+                  />
+                  <span className="mt-1 inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-primary group-hover:bg-primary group-hover:text-primary-foreground transition-colors">
+                    Ver trilha
+                  </span>
+                </button>
+              ) : (
+                <TournamentRankBadge
+                  points={effectiveTournamentPoints}
+                  size="lg"
+                  layout="vertical"
+                  showLabel
+                  showPoints
+                />
+              )}
             </div>
           </div>
 
@@ -1601,6 +1707,44 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Modal de Acesso Direto à Trilha Ranqueada (próprio perfil) */}
+      {isMe && (
+        <Dialog open={rankedPathOpen} onOpenChange={setRankedPathOpen}>
+          <DialogContent className="max-h-[90vh] overflow-y-auto rounded-3xl sm:max-w-xl p-4 sm:p-6">
+            <DialogHeader className="pr-7">
+              <DialogTitle className="flex items-center gap-2 font-display text-lg sm:text-xl font-extrabold">
+                <Trophy className="h-5 w-5 text-amber-500" />
+                Sua Trilha da Ranqueada
+              </DialogTitle>
+            </DialogHeader>
+            <div className="space-y-3">
+              {rankedClaimFeedback && (
+                <div
+                  className={`rounded-2xl border px-3.5 py-2.5 text-xs font-bold ${
+                    rankedClaimFeedback.tone === "success"
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                      : "border-destructive/40 bg-destructive/10 text-destructive"
+                  }`}
+                >
+                  {rankedClaimFeedback.text}
+                </div>
+              )}
+              <RankedPathTrack
+                mode="player"
+                currentPoints={Math.max(effectiveTournamentPoints, profile.bestTournamentPoints ?? 0)}
+                seasonId={rankedSeasonId}
+                claimedMilestones={profile.claimedRankedMilestones ?? []}
+                rewardsMap={auth.adminConfig.rankedMilestoneRewards ?? {}}
+                cardPacks={auth.adminConfig.cardPacks}
+                allowShopRewards={allowShopRewards}
+                allowCoinsRewards={allowCoinsRewards}
+                onClaimReward={handleClaimRankedMilestoneFromProfile}
+              />
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </Dialog>
   );
 }

@@ -7,6 +7,7 @@ import {
   useRouter,
 } from "@tanstack/react-router";
 import { PlayerAuthProvider } from "@/lib/player-auth";
+import { ProgressionCelebrationModal } from "@/components/games/ProgressionCelebrationModal";
 
 function NotFoundComponent() {
   return (
@@ -86,6 +87,7 @@ function RootComponent() {
     <PlayerAuthProvider>
       <HeadContent />
       <Outlet />
+      <ProgressionCelebrationModal />
     </PlayerAuthProvider>
   );
 }

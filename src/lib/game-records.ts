@@ -156,6 +156,8 @@ export function evaluateStageGameRecordUpdate(
   updatedRecord: StageGameRecord;
   isNewRecord: boolean;
   isTiedRecord: boolean;
+  previousScore: number;
+  previousHolders: RecordHolder[];
 } {
   const safeScore = Number.isFinite(candidate.score) ? Math.max(0, Math.floor(candidate.score)) : 0;
   const achievedAt = candidate.achievedAt ?? Date.now();
@@ -166,9 +168,17 @@ export function evaluateStageGameRecordUpdate(
     holders: [],
     updatedAt: achievedAt,
   };
+  const previousScore = baseRecord.score;
+  const previousHolders = [...baseRecord.holders];
 
   if (safeScore <= 0 || !isRecordScoreAllowed(candidate.gameId, safeScore)) {
-    return { updatedRecord: baseRecord, isNewRecord: false, isTiedRecord: false };
+    return {
+      updatedRecord: baseRecord,
+      isNewRecord: false,
+      isTiedRecord: false,
+      previousScore,
+      previousHolders,
+    };
   }
 
   const holderItem: RecordHolder = {
@@ -191,6 +201,8 @@ export function evaluateStageGameRecordUpdate(
       },
       isNewRecord: true,
       isTiedRecord: false,
+      previousScore,
+      previousHolders,
     };
   }
 
@@ -228,6 +240,8 @@ export function evaluateStageGameRecordUpdate(
       },
       isNewRecord: false,
       isTiedRecord,
+      previousScore,
+      previousHolders,
     };
   }
 
@@ -236,6 +250,8 @@ export function evaluateStageGameRecordUpdate(
     updatedRecord: baseRecord,
     isNewRecord: false,
     isTiedRecord: false,
+    previousScore,
+    previousHolders,
   };
 }
 
@@ -251,7 +267,13 @@ export function recordGameStageScore(candidate: {
   school?: string;
   score: number;
   achievedAt?: number;
-}): { updatedRecord: StageGameRecord; isNewRecord: boolean; isTiedRecord: boolean } {
+}): {
+  updatedRecord: StageGameRecord;
+  isNewRecord: boolean;
+  isTiedRecord: boolean;
+  previousScore: number;
+  previousHolders: RecordHolder[];
+} {
   const all = loadGameRecords();
   const key = getRecordKey(candidate.gameId, candidate.stage);
   const current = all[key];

@@ -41,6 +41,10 @@ import type { PlatformNoticeSlide } from "@/lib/game-codes";
 import { NoticeBoard } from "./NoticeBoard";
 import { DynamicNewspaper } from "./DynamicNewspaper";
 
+import {
+  resolveEffectivePersonalGameStats,
+  type CloudGameStatLike,
+} from "@/lib/progression-celebrations";
 const GameDetailDialog = lazy(() =>
   import("./GameDetailDialog").then((m) => ({ default: m.GameDetailDialog })),
 );
@@ -59,6 +63,9 @@ interface Props {
   weeklyGameName?: string;
   playerLevel?: number;
   playerProfile?: PlayerProfile | null;
+  playerCloudStats?: readonly CloudGameStatLike[] | null;
+  initialDetailGameId?: GameId | null;
+  onClearInitialDetailGame?: () => void;
   noticeSlides?: PlatformNoticeSlide[];
   enabledDefaultNotices?: Record<string, boolean>;
   hideAllDefaultNotices?: boolean;
@@ -88,6 +95,9 @@ export function Menu({
   weeklyGameName = "Batalha de Robôs",
   playerLevel = 1,
   playerProfile = null,
+  playerCloudStats = null,
+  initialDetailGameId = null,
+  onClearInitialDetailGame,
   noticeSlides = [],
   enabledDefaultNotices,
   hideAllDefaultNotices = false,
@@ -145,6 +155,15 @@ export function Menu({
   const [eventsPanelOpen, setEventsPanelOpen] = useState(false);
   const [selectedGameForDetail, setSelectedGameForDetail] = useState<GameRegistration | null>(null);
   const [activeHomeTab, setActiveHomeTab] = useState<"jogos" | "novidades">("jogos");
+
+  useEffect(() => {
+    if (!initialDetailGameId) return;
+    const found = GAME_REGISTRY.find((g) => g.id === initialDetailGameId) ?? null;
+    if (found) {
+      setSelectedGameForDetail(found);
+    }
+    onClearInitialDetailGame?.();
+  }, [initialDetailGameId, onClearInitialDetailGame]);
 
   useEffect(() => {
     const update = () => {
@@ -751,7 +770,11 @@ export function Menu({
               setSelectedGameForDetail(null);
               onSelect(gameId);
             }}
-            personalStats={stats[selectedGameForDetail.id] ?? { bestScore: 0, bestLevel: 1 }}
+            personalStats={resolveEffectivePersonalGameStats(
+              selectedGameForDetail.id,
+              stats[selectedGameForDetail.id],
+              playerCloudStats,
+            )}
             unlockedMedals={playerProfile?.unlockedMedals ?? []}
             stageRecord={getGameStageRecord(selectedGameForDetail.id, stageId, gameRecords)}
             stageName={playerProfile ? undefined : "1ª Etapa (5º ano)"}

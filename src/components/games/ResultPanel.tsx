@@ -5,9 +5,11 @@ import {
   Star,
   TrendingUp,
   RotateCcw,
+  ArrowLeft,
   Home,
   Settings,
   Zap,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { type GameId } from "@/lib/game-storage";
@@ -75,8 +77,46 @@ export function ResultPanel({
         : `${earnedXp} XP`
       : xpInfo.displayLabel;
 
+  const isRankedMode = mode === "torneio_semanal";
+
+  function handleBackToContext() {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("desafios:result-back-target", {
+          detail: isRankedMode
+            ? { target: "ranked" as const }
+            : gameId
+              ? { target: "game_detail" as const, gameId }
+              : { target: "home" as const },
+        }),
+      );
+    }
+    onMenu();
+  }
+
+  function handleCloseToHome() {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("desafios:result-back-target", {
+          detail: { target: "home" as const },
+        }),
+      );
+    }
+    onMenu();
+  }
+
   return (
-    <div className="mx-auto max-w-2xl rounded-3xl border bg-card p-6 sm:p-8 shadow-xl animate-pop-in">
+    <div className="relative mx-auto max-w-2xl rounded-3xl border bg-card p-6 sm:p-8 shadow-xl animate-pop-in">
+      <button
+        type="button"
+        onClick={handleCloseToHome}
+        aria-label="Fechar e voltar para a página inicial"
+        title="Voltar para a página inicial"
+        className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-xl border bg-secondary/60 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground cursor-pointer"
+      >
+        <X className="h-4 w-4" />
+      </button>
+
       <div className="text-center">
         <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-accent/15 text-accent">
           <Trophy className="h-8 w-8" />
@@ -149,8 +189,20 @@ export function ResultPanel({
             <Settings className="mr-2 h-5 w-5" /> Alterar
           </Button>
         )}
-        <Button size="lg" variant="secondary" className="flex-1 h-14 text-base font-bold" onClick={onMenu}>
-          <Home className="mr-2 h-5 w-5" /> Menu
+        <Button size="lg" variant="secondary" className="flex-1 h-14 text-base font-bold" onClick={handleBackToContext}>
+          {isRankedMode ? (
+            <>
+              <Trophy className="mr-2 h-5 w-5" /> Voltar à Ranqueada
+            </>
+          ) : gameId ? (
+            <>
+              <ArrowLeft className="mr-2 h-5 w-5" /> Voltar ao jogo
+            </>
+          ) : (
+            <>
+              <Home className="mr-2 h-5 w-5" /> Menu
+            </>
+          )}
         </Button>
       </div>
     </div>
