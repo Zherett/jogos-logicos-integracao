@@ -347,7 +347,10 @@ describe("Regressão da Auditoria Profunda Pré-Lançamento (Waves 1-4)", () => 
       updatedAt: new Date().toISOString(),
     };
     window.localStorage.setItem(regKey, JSON.stringify({ alunoevento: acc }));
-    window.localStorage.setItem(sessKey, JSON.stringify({ playerId: "alunoevento" }));
+    window.localStorage.setItem(
+      sessKey,
+      JSON.stringify({ playerId: "alunoevento", sessionTicket: "EV_STUDENT-186F63-TK" }),
+    );
 
     const now = new Date();
     const activeEv: SpecialEvent = {

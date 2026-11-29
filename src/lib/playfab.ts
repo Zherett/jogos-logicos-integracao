@@ -618,9 +618,12 @@ export interface StoredAccount {
   createdAt?: string;
 }
 
+export const CLOUD_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
 interface StoredSession {
   playerId: string;
   sessionTicket?: string;
+  ticketIssuedAt?: number;
   playfabId?: string;
   activeSessionId?: string;
 }
@@ -711,7 +714,7 @@ export function clearExpiredStoredSessionTicket(failedTicket?: string | null): v
       !isActiveAdminPlaceholder &&
       (!failedTicket || sess.sessionTicket === failedTicket)
     ) {
-      saveStoredSession({ ...sess, sessionTicket: undefined });
+      saveStoredSession({ ...sess, sessionTicket: undefined, ticketIssuedAt: undefined });
       window.dispatchEvent(new CustomEvent(CLOUD_SESSION_EXPIRED_EVENT));
     }
     const rawViewer = window.localStorage.getItem(VIEWER_TICKET_KEY);
@@ -1002,8 +1005,23 @@ export function loadStoredSession(): StoredSession | null {
 function saveStoredSession(session: StoredSession | null) {
   if (typeof window === "undefined") return;
   try {
-    if (!session) window.localStorage.removeItem(SESSION_KEY);
-    else safeLocalStorageSet(SESSION_KEY, JSON.stringify(session));
+    if (!session) {
+      window.localStorage.removeItem(SESSION_KEY);
+    } else {
+      const normalized: StoredSession = session.sessionTicket
+        ? {
+            ...session,
+            ticketIssuedAt:
+              typeof session.ticketIssuedAt === "number" && Number.isFinite(session.ticketIssuedAt)
+                ? session.ticketIssuedAt
+                : getAuthoritativeNow().getTime(),
+          }
+        : {
+            ...session,
+            ticketIssuedAt: undefined,
+          };
+      safeLocalStorageSet(SESSION_KEY, JSON.stringify(normalized));
+    }
   } catch {
     /* ignore */
   }
@@ -6925,13 +6943,21 @@ export async function pushInboxClaimToPlayFab(
   }
 }
 
-export function hasValidCloudSessionTicket(): boolean {
+export function hasValidCloudSessionTicket(nowMs = getAuthoritativeNow().getTime()): boolean {
   if (!isPlayFabConfigured()) return true;
   const sess = loadStoredSession();
   const ticket = sess?.sessionTicket;
   if (!ticket) return false;
   if (ticket.startsWith("admin-")) {
     return isAdminUnlockedSession();
+  }
+  if (
+    typeof sess.ticketIssuedAt === "number" &&
+    Number.isFinite(sess.ticketIssuedAt) &&
+    nowMs - sess.ticketIssuedAt >= CLOUD_SESSION_TTL_MS
+  ) {
+    clearExpiredStoredSessionTicket(ticket);
+    return false;
   }
   return true;
 }
@@ -6958,6 +6984,13 @@ export async function savePlayerProfile(
       updatedAt: new Date().toISOString(),
     };
     const session = loadStoredSession();
+    const hasValidTicket = hasValidCloudSessionTicket();
+    if (isPlayFabConfigured() && !hasValidTicket) {
+      if (options?.requireServerSync) {
+        throw new Error("Sua sessão expirou. Faça login novamente para resgatar esta recompensa com segurança.");
+      }
+      return acc.profile;
+    }
     const isAdminSessionActive = isSpecialAdminAccount(nextAcc.profile) && isAdminUnlockedSession();
     if (options?.requireServerSync && isPlayFabConfigured()) {
       if (!session?.sessionTicket || (session.sessionTicket.startsWith("admin-") && !isAdminSessionActive)) {
@@ -7197,6 +7230,7 @@ export async function updateStudentProfileByAdmin(args: {
 export async function playfabUnlockGames(games: GameId[]): Promise<GameId[]> {
   const session = loadStoredSession();
   if (!session) return [];
+  if (isPlayFabConfigured() && !hasValidCloudSessionTicket()) return [];
   const reg = loadRegistry();
   const acc = reg[session.playerId];
   if (!acc) return [];
@@ -7230,6 +7264,7 @@ export async function playfabRecordMatch(args: {
   const cfg = checkAndApplyScheduledReset();
   const session = loadStoredSession();
   if (!session) return null;
+  if (isPlayFabConfigured() && !hasValidCloudSessionTicket()) return null;
   const reg = loadRegistry();
   const acc = reg[session.playerId];
   if (!acc) return null;
@@ -9251,6 +9286,7 @@ export async function grantSpecialRobotMedal(
 ): Promise<{ success: boolean; medal?: MedalDefinition; profile?: PlayerProfile }> {
   const session = loadStoredSession();
   if (!session) return { success: false };
+  if (isPlayFabConfigured() && !hasValidCloudSessionTicket()) return { success: false };
   const cfg = loadAdminConfig();
   const allMedals = getAllAvailableMedals(cfg.customMedals);
   const def = allMedals.find((m) => m.id === medalId);
@@ -9278,6 +9314,7 @@ export async function grantSpaceQuestAuraMedal(
 ): Promise<{ success: boolean; medal?: MedalDefinition; profile?: PlayerProfile }> {
   const session = loadStoredSession();
   if (!session) return { success: false };
+  if (isPlayFabConfigured() && !hasValidCloudSessionTicket()) return { success: false };
   const cfg = loadAdminConfig();
   const allMedals = getAllAvailableMedals(cfg.customMedals);
   const def = allMedals.find((m) => m.id === medalId);
@@ -11491,6 +11528,12 @@ export async function playfabUpdatePlayerCards(args: {
 }): Promise<PlayerProfile | null> {
   const session = loadStoredSession();
   if (!session) return null;
+  if (isPlayFabConfigured() && !hasValidCloudSessionTicket()) {
+    if (args.requireServerSync) {
+      throw new Error("Sessão expirada. Faça login novamente para abrir pacotes.");
+    }
+    return null;
+  }
   const reg = loadRegistry();
   const acc = reg[session.playerId];
   if (!acc) return null;
@@ -11568,6 +11611,13 @@ export async function syncActiveProfileChangeToPlayFab(
   grantPassiveMedalsForAccount(nextAcc);
 
   const isAdminSessionActive = isSpecialAdminAccount(nextAcc.profile) && isAdminUnlockedSession();
+  const hasValidTicket = hasValidCloudSessionTicket();
+  if (isPlayFabConfigured() && !hasValidTicket) {
+    if (options?.requireServerSync) {
+      throw new Error("Sessão expirada. Faça login novamente para salvar sua ação com segurança.");
+    }
+    return;
+  }
   if (options?.requireServerSync && isPlayFabConfigured()) {
     if (!session?.sessionTicket || (session.sessionTicket.startsWith("admin-") && !isAdminSessionActive)) {
       throw new Error("Sessão expirada. Faça login novamente para salvar sua ação com segurança.");
@@ -11650,6 +11700,7 @@ export async function playfabSaveDungeonProfileUpdate(
 ): Promise<PlayerProfile | null> {
   const session = loadStoredSession();
   if (!session) return null;
+  if (isPlayFabConfigured() && !hasValidCloudSessionTicket()) return null;
   const reg = loadRegistry();
   const acc = reg[session.playerId];
   if (!acc) return null;
@@ -12203,6 +12254,19 @@ export async function claimCurrentPlayerDailyReward(): Promise<ClaimDailyRewardR
           streakBonusCoins: 0,
         };
       }
+      if (!hasValidCloudSessionTicket(serverUtcMs)) {
+        return {
+          ok: false,
+          error: "Sessão expirada (24h). Renove o login para resgatar sua recompensa diária.",
+          claimedDay: 1,
+          pointsAwarded: 0,
+          streakBonusPoints: 0,
+          xpAwarded: 0,
+          streakBonusXp: 0,
+          coinsAwarded: 0,
+          streakBonusCoins: 0,
+        };
+      }
       authoritativeTodayKey = formatUtcMsToOfficialDateKey(serverUtcMs);
       authoritativeNow = createOfficialWallDateFromUtcMs(serverUtcMs);
       if (!isSpecialAdminAccount(initialAcc.profile)) {
@@ -12274,8 +12338,17 @@ export async function claimCurrentPlayerDailyMission(
   missionId: string,
 ): Promise<ClaimMissionResult & { profile?: PlayerProfile }> {
   const session = loadStoredSession();
-  if (!session) {
-    return { ok: false, error: "Faça login para resgatar.", missionId, pointsAwarded: 0, xpAwarded: 0, coinsAwarded: 0 };
+  if (!session || (isPlayFabConfigured() && !hasValidCloudSessionTicket())) {
+    return {
+      ok: false,
+      error: session
+        ? "Sua sessão expirou (24h). Faça login novamente para resgatar."
+        : "Faça login para resgatar.",
+      missionId,
+      pointsAwarded: 0,
+      xpAwarded: 0,
+      coinsAwarded: 0,
+    };
   }
   const lockKey = `daily_mission:${session.playerId}:${missionId}`;
   if (inFlightRoutineClaims.has(lockKey)) {
@@ -12379,8 +12452,17 @@ export async function claimCurrentPlayerWeeklyMission(
   missionId: string,
 ): Promise<ClaimWeeklyMissionResult & { profile?: PlayerProfile }> {
   const session = loadStoredSession();
-  if (!session) {
-    return { ok: false, error: "Faça login para resgatar.", missionId, pointsAwarded: 0, xpAwarded: 0, coinsAwarded: 0 };
+  if (!session || (isPlayFabConfigured() && !hasValidCloudSessionTicket())) {
+    return {
+      ok: false,
+      error: session
+        ? "Sua sessão expirou (24h). Faça login novamente para resgatar."
+        : "Faça login para resgatar.",
+      missionId,
+      pointsAwarded: 0,
+      xpAwarded: 0,
+      coinsAwarded: 0,
+    };
   }
   const lockKey = `weekly_mission:${session.playerId}:${missionId}`;
   if (inFlightRoutineClaims.has(lockKey)) {

@@ -585,45 +585,55 @@ function Index() {
     setView("menu");
   };
 
-  return (
-    <main className="mx-auto max-w-5xl px-3 sm:px-4 py-4 sm:py-6">
-      {/* Cabeçalho Unificado: Logos à Esquerda, Título Central/Esquerda e Controles à Direita (no mobile: Perfil no topo + Ícones abaixo) */}
-      <div className="mb-3">
-        <PlayerMenu
-          leftSlot={
-            <>
-              <div className="flex flex-col gap-1 shrink-0">
-                <img
-                  src={integracaoPreto}
-                  alt="Logo do Projeto INTEGRAÇÃO"
-                  decoding="async"
-                  className="h-6 sm:h-7 w-auto object-contain rounded-sm dark:brightness-110"
-                />
-                <img
-                  src={semed}
-                  alt="Logo da SEMED Coari"
-                  decoding="async"
-                  className="h-6 sm:h-7 w-auto object-contain rounded-sm dark:brightness-110"
-                />
-              </div>
+  const isInMatch = Boolean(activeX1Room) || view !== "menu";
 
-              <div className="flex flex-col items-start min-w-0 border-l border-border/60 pl-2 sm:pl-3">
-                <span className="inline-flex items-center gap-1 rounded-full border bg-card px-1.5 sm:px-2 py-0.5 text-[8px] sm:text-[9px] font-bold uppercase tracking-wider text-primary shadow-2xs">
-                  <Sparkles className="h-2 w-2 sm:h-2.5 sm:w-2.5 shrink-0" />
-                  <span className="truncate">Plataforma Educacional</span>
-                </span>
-                <h1 className="font-display text-sm sm:text-xl md:text-2xl font-extrabold leading-tight tracking-tight text-foreground truncate max-w-full">
-                  Desafios de <span className="text-primary">Lógica</span>
-                </h1>
-              </div>
-            </>
-          }
-          onConfigChanged={() => {
-            refreshLocal();
-            void auth.refresh();
-          }}
-        />
-      </div>
+  return (
+    <main
+      className={
+        isInMatch
+          ? "mx-auto max-w-5xl px-3 sm:px-4 py-2 sm:py-3"
+          : "mx-auto max-w-5xl px-3 sm:px-4 py-4 sm:py-6"
+      }
+    >
+      {/* Cabeçalho Unificado: exibido apenas fora das partidas (menu / código) para liberar espaço na tela */}
+      {!isInMatch && (
+        <div className="mb-3">
+          <PlayerMenu
+            leftSlot={
+              <>
+                <div className="flex flex-col gap-1 shrink-0">
+                  <img
+                    src={integracaoPreto}
+                    alt="Logo do Projeto INTEGRAÇÃO"
+                    decoding="async"
+                    className="h-6 sm:h-7 w-auto object-contain rounded-sm dark:brightness-110"
+                  />
+                  <img
+                    src={semed}
+                    alt="Logo da SEMED Coari"
+                    decoding="async"
+                    className="h-6 sm:h-7 w-auto object-contain rounded-sm dark:brightness-110"
+                  />
+                </div>
+
+                <div className="flex flex-col items-start min-w-0 border-l border-border/60 pl-2 sm:pl-3">
+                  <span className="inline-flex items-center gap-1 rounded-full border bg-card px-1.5 sm:px-2 py-0.5 text-[8px] sm:text-[9px] font-bold uppercase tracking-wider text-primary shadow-2xs">
+                    <Sparkles className="h-2 w-2 sm:h-2.5 sm:w-2.5 shrink-0" />
+                    <span className="truncate">Plataforma Educacional</span>
+                  </span>
+                  <h1 className="font-display text-sm sm:text-xl md:text-2xl font-extrabold leading-tight tracking-tight text-foreground truncate max-w-full">
+                    Desafios de <span className="text-primary">Lógica</span>
+                  </h1>
+                </div>
+              </>
+            }
+            onConfigChanged={() => {
+              refreshLocal();
+              void auth.refresh();
+            }}
+          />
+        </div>
+      )}
 
       {view === "menu" && showGate && (
         <CodeGate

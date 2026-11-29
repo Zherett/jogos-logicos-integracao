@@ -1,6 +1,7 @@
-import { ArrowLeft, Flag, Volume2, VolumeX } from "lucide-react";
+import { ArrowLeft, Flag, Moon, Sun, Volume2, VolumeX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useSoundMuted } from "@/lib/sound";
+import { useTheme } from "@/lib/theme";
 
 interface Props {
   title: string;
@@ -13,6 +14,7 @@ interface Props {
 
 export function GameTopBar({ title, onExit, sessionActive, onFinishSession, rightElement }: Props) {
   const sound = useSoundMuted();
+  const { theme, toggleTheme } = useTheme();
 
   return (
     <div className="flex items-center justify-between gap-2">
@@ -32,8 +34,23 @@ export function GameTopBar({ title, onExit, sessionActive, onFinishSession, righ
         )}
       </div>
       <div className="font-display text-lg sm:text-xl font-bold truncate">{title}</div>
-      <div className="flex shrink-0 items-center justify-end gap-2">
+      <div className="flex shrink-0 items-center justify-end gap-1 sm:gap-2">
         {rightElement}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={toggleTheme}
+          title={theme === "dark" ? "Mudar para modo claro" : "Mudar para modo escuro"}
+          aria-label={theme === "dark" ? "Mudar para modo claro" : "Mudar para modo escuro"}
+          className="h-9 w-9 rounded-xl"
+        >
+          {theme === "dark" ? (
+            <Sun className="h-4 w-4 text-amber-400" />
+          ) : (
+            <Moon className="h-4 w-4 text-slate-600" />
+          )}
+        </Button>
         <Button
           type="button"
           variant="ghost"

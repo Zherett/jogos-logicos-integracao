@@ -6,13 +6,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { usePlayerAuth } from "@/lib/player-auth";
-import { isPlayFabConfigured, getPlayFabTitleId, isAdminUnlockedSession } from "@/lib/playfab";
+import { isPlayFabConfigured } from "@/lib/playfab";
 import {
   abbreviateStudentName,
   AGE_STAGES,
   formatFullNameUpper,
   is5thGradeSchool,
-  isAdminOrTestAccount,
   isSecondStageSchool,
   RAIMUNDO_GRADES,
   schoolNeedsGrade,
@@ -28,7 +27,6 @@ interface Props {
 
 export function PlayerAuthDialog({ open, onOpenChange }: Props) {
   const auth = usePlayerAuth();
-  const isPrivileged = isAdminUnlockedSession() || isAdminOrTestAccount(auth.profile);
   const [tab, setTab] = useState<"entrar" | "criar">("entrar");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -453,9 +451,7 @@ export function PlayerAuthDialog({ open, onOpenChange }: Props) {
                 }`}
               />
               {isPlayFabConfigured()
-                ? isPrivileged
-                  ? `Nuvem PlayFab Conectada (${getPlayFabTitleId()})`
-                  : "Sincronização em Nuvem Ativa"
+                ? "Sincronização em Nuvem Ativa"
                 : "Modo Local / Offline-First"}
             </span>
             <span>•</span>
