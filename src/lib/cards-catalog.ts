@@ -1,5 +1,6 @@
 // Catálogo de Cartas Colecionáveis, Raridades e Pacotes (browser-safe)
 import { isSafeHttpOrRelativeMediaUrl } from "./media-url.ts";
+import { isAdminOrTestAccount } from "./player-profile.ts";
 
 export type CardRarity = "comum" | "incomum" | "rara" | "epica" | "lendaria";
 
@@ -143,6 +144,8 @@ export interface CardDefinition {
   imageFit?: CardImageFit;
   colorVariant?: CardColorVariant;
   isFoil?: boolean;
+  /** Quando true, a carta não entra em sorteios abertos por raridade; só pode sair em pacotes onde foi selecionada manualmente. */
+  excludeFromRarityPacks?: boolean;
   dungeonSkillId?: DungeonCardSkillId;
   createdAt: string;
   updatedAt: string;
@@ -414,6 +417,7 @@ export function createCardDefinition(input: {
   imageFit?: CardImageFit;
   colorVariant?: CardColorVariant;
   isFoil?: boolean;
+  excludeFromRarityPacks?: boolean;
   dungeonSkillId?: DungeonCardSkillId | null;
 }): { card: CardDefinition | null; error?: string } {
   const name = input.name.trim();
@@ -434,6 +438,7 @@ export function createCardDefinition(input: {
       imageFit: input.imageFit ?? "contain-blur",
       colorVariant: input.colorVariant === 2 || input.colorVariant === 3 ? input.colorVariant : 1,
       isFoil: Boolean(input.isFoil),
+      ...(input.excludeFromRarityPacks ? { excludeFromRarityPacks: true } : {}),
       ...(input.dungeonSkillId ? { dungeonSkillId: input.dungeonSkillId } : {}),
       createdAt: now,
       updatedAt: now,
@@ -453,6 +458,7 @@ export function createCardBatch(input: {
   colorVariant?: CardColorVariant;
   createNormal: boolean;
   createFoil: boolean;
+  excludeFromRarityPacks?: boolean;
   dungeonSkillId?: DungeonCardSkillId | null;
 }): { cards: CardDefinition[]; error?: string } {
   if (!input.createNormal && !input.createFoil) {
@@ -547,6 +553,7 @@ export function editCardDefinition(
     imageFit?: CardImageFit;
     colorVariant?: CardColorVariant;
     isFoil?: boolean;
+    excludeFromRarityPacks?: boolean;
     dungeonSkillId?: DungeonCardSkillId | null;
   },
 ): { card: CardDefinition | null; error?: string } {
@@ -561,6 +568,10 @@ export function editCardDefinition(
         ? existing.colorVariant
         : 1;
   const nextFoil = patch.isFoil !== undefined ? Boolean(patch.isFoil) : Boolean(existing.isFoil);
+  const nextExcludeFromRarityPacks =
+    patch.excludeFromRarityPacks !== undefined
+      ? Boolean(patch.excludeFromRarityPacks)
+      : Boolean(existing.excludeFromRarityPacks);
   const nextSkillId =
     patch.dungeonSkillId === undefined
       ? existing.dungeonSkillId
@@ -582,6 +593,11 @@ export function editCardDefinition(
     rarity: existing.rarity, // Raridade nunca pode ser alterada após criação
     updatedAt: new Date().toISOString(),
   };
+  if (nextExcludeFromRarityPacks) {
+    nextCard.excludeFromRarityPacks = true;
+  } else {
+    delete nextCard.excludeFromRarityPacks;
+  }
   if (nextSkillId) {
     nextCard.dungeonSkillId = nextSkillId;
   } else {
@@ -599,7 +615,7 @@ export function resolvePackCardPool(
     const allowed = new Set(pack.cardIds);
     return allCards.filter((c) => allowed.has(c.id));
   }
-  return allCards;
+  return allCards.filter((c) => !c.excludeFromRarityPacks);
 }
 
 function pickRarityWithFallback(
@@ -1173,6 +1189,7 @@ function sanitizeImportedCard(raw: unknown): CardDefinition | null {
   const colorVariant: CardColorVariant =
     obj.colorVariant === 2 || obj.colorVariant === 3 ? obj.colorVariant : 1;
   const isFoil = Boolean(obj.isFoil);
+  const excludeFromRarityPacks = Boolean(obj.excludeFromRarityPacks);
   const dungeonSkillId =
     typeof obj.dungeonSkillId === "string" && VALID_DUNGEON_SKILL_SET.has(obj.dungeonSkillId)
       ? (obj.dungeonSkillId as DungeonCardSkillId)
@@ -1189,6 +1206,7 @@ function sanitizeImportedCard(raw: unknown): CardDefinition | null {
     imageFit,
     colorVariant,
     isFoil,
+    ...(excludeFromRarityPacks ? { excludeFromRarityPacks: true } : {}),
     ...(dungeonSkillId ? { dungeonSkillId } : {}),
     createdAt,
     updatedAt,
@@ -1382,5 +1400,93 @@ export function summarizeAlbumCollection(
     totalOwnedCopies,
     missingFromCatalogUniqueCount,
     missingFromCatalogCopies,
+  };
+}
+
+export interface PlayerCardsSnapshot {
+  id?: string;
+  nick?: string;
+  nickNormalized?: string;
+  full_name?: string;
+  isAdmin?: boolean;
+  cards?: Record<string, number> | null;
+}
+
+export interface CardDiscoveryStat {
+  cardId: string;
+  discovered: boolean;
+  totalCopies: number;
+  uniqueOwners: number;
+}
+
+export interface CardsDiscoveryReport {
+  totalCatalogCards: number;
+  discoveredCount: number;
+  undiscoveredCount: number;
+  totalCopiesInCirculation: number;
+  playersEvaluatedCount: number;
+  byCardId: Record<string, CardDiscoveryStat>;
+}
+
+/**
+ * Consolida quais cartas do catálogo já foram descobertas pelos jogadores,
+ * quantas cópias existem em circulação e quantos jogadores possuem cada carta.
+ */
+export function computeCardsDiscoveryReport(
+  catalog: CardDefinition[],
+  players: readonly PlayerCardsSnapshot[] = [],
+  options: { includeAdminAndTest?: boolean } = {},
+): CardsDiscoveryReport {
+  const safeCatalog = Array.isArray(catalog) ? catalog : [];
+  const safePlayers = Array.isArray(players) ? players : [];
+  const includeAdminAndTest = Boolean(options.includeAdminAndTest);
+
+  const byCardId: Record<string, CardDiscoveryStat> = {};
+  for (const card of safeCatalog) {
+    if (!card?.id) continue;
+    byCardId[card.id] = {
+      cardId: card.id,
+      discovered: false,
+      totalCopies: 0,
+      uniqueOwners: 0,
+    };
+  }
+
+  let playersEvaluatedCount = 0;
+  let totalCopiesInCirculation = 0;
+
+  for (const player of safePlayers) {
+    if (!player) continue;
+    if (!includeAdminAndTest && isAdminOrTestAccount(player)) continue;
+    playersEvaluatedCount += 1;
+
+    const cardsMap = player.cards;
+    if (!cardsMap || typeof cardsMap !== "object") continue;
+
+    for (const [cardId, rawQty] of Object.entries(cardsMap)) {
+      const stat = byCardId[cardId];
+      if (!stat) continue;
+      const qty = Math.max(0, Math.floor(Number(rawQty) || 0));
+      if (qty <= 0) continue;
+      stat.discovered = true;
+      stat.totalCopies += qty;
+      stat.uniqueOwners += 1;
+      totalCopiesInCirculation += qty;
+    }
+  }
+
+  let discoveredCount = 0;
+  for (const stat of Object.values(byCardId)) {
+    if (stat.discovered) discoveredCount += 1;
+  }
+
+  const totalCatalogCards = Object.keys(byCardId).length;
+  return {
+    totalCatalogCards,
+    discoveredCount,
+    undiscoveredCount: Math.max(0, totalCatalogCards - discoveredCount),
+    totalCopiesInCirculation,
+    playersEvaluatedCount,
+    byCardId,
   };
 }

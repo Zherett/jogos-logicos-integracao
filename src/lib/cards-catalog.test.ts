@@ -5,6 +5,7 @@ import {
   CARD_PACK_ICONS,
   CARD_RARITIES,
   CARD_RARITY_META,
+  computeCardsDiscoveryReport,
   consumeAndOpenCardPack,
   consumeAndOpenCardPacksBatch,
   createCardBatch,
@@ -22,6 +23,7 @@ import {
   orderPackRevealCards,
   parseCardsCatalogBackup,
   resolveCardBgClass,
+  resolvePackCardPool,
   serializeCardsCatalogChunks,
   summarizeAlbumCollection,
   sumPackProbabilities,
@@ -547,5 +549,183 @@ describe("Sistema de Cartas Colecionáveis e Pacotes", () => {
       [JSON.stringify([rara])],
     );
     assert.equal(badCount.ok, false);
+  });
+
+  it("exclui cartas com excludeFromRarityPacks de pacotes abertos por raridade (mesmo 100% lendária), mas permite em pacotes com cardIds", () => {
+    const lendariaNormal = createCardDefinition({
+      name: "Dragão Comum do Catálogo",
+      description: "Lendária padrão",
+      rarity: "lendaria",
+      imageUrl: "https://example.com/dragao-padrao.png",
+    }).card!;
+    assert.equal(lendariaNormal.excludeFromRarityPacks, undefined);
+
+    const lendariaExclusiva = createCardDefinition({
+      name: "Dragão Exclusivo de Evento",
+      description: "Só sai em pacote específico",
+      rarity: "lendaria",
+      imageUrl: "https://example.com/dragao-exclusivo.png",
+      excludeFromRarityPacks: true,
+    }).card!;
+    assert.equal(lendariaExclusiva.excludeFromRarityPacks, true);
+
+    const epicaPadrao = createCardDefinition({
+      name: "Mago Épico",
+      description: "Épica padrão",
+      rarity: "epica",
+      imageUrl: "https://example.com/mago.png",
+    }).card!;
+
+    const pack100Lendaria = {
+      ...DEFAULT_CARD_PACKS[4],
+      id: "pack_100_lendaria",
+      cardIds: null,
+      cardsPerPack: 5,
+      probabilities: { comum: 0, incomum: 0, rara: 0, epica: 0, lendaria: 100 },
+    };
+
+    // Com 1 lendária padrão + 1 lendária exclusiva, apenas a padrão entra no pool aberto
+    const poolAberto = resolvePackCardPool(pack100Lendaria, [lendariaNormal, lendariaExclusiva]);
+    assert.deepEqual(
+      poolAberto.map((c) => c.id),
+      [lendariaNormal.id],
+    );
+
+    const abertoRes = openCardPack(pack100Lendaria, [lendariaNormal, lendariaExclusiva], {}, () => 0.5);
+    assert.equal(abertoRes.drawnCards.length, 5);
+    assert.ok(abertoRes.drawnCards.every((c) => c.id === lendariaNormal.id));
+
+    // Mesmo se a exclusiva for a ÚNICA lendária do catálogo, o pacote 100% lendária jamais a sorteia (faz fallback para épica)
+    const fallbackRes = openCardPack(pack100Lendaria, [epicaPadrao, lendariaExclusiva], {}, () => 0.2);
+    assert.equal(fallbackRes.drawnCards.length, 5);
+    assert.ok(fallbackRes.drawnCards.every((c) => c.id === epicaPadrao.id));
+
+    // Em pacote específico com cardIds selecionando a carta exclusiva, ela entra normalmente
+    const packEspecifico = {
+      ...pack100Lendaria,
+      id: "pack_evento_dragao",
+      cardIds: [lendariaExclusiva.id],
+    };
+    const poolEspecifico = resolvePackCardPool(packEspecifico, [
+      lendariaNormal,
+      lendariaExclusiva,
+      epicaPadrao,
+    ]);
+    assert.deepEqual(
+      poolEspecifico.map((c) => c.id),
+      [lendariaExclusiva.id],
+    );
+    const especificoRes = openCardPack(
+      packEspecifico,
+      [lendariaNormal, lendariaExclusiva, epicaPadrao],
+      {},
+      () => 0.5,
+    );
+    assert.equal(especificoRes.drawnCards.length, 5);
+    assert.ok(especificoRes.drawnCards.every((c) => c.id === lendariaExclusiva.id));
+  });
+
+  it("propaga excludeFromRarityPacks em createCardBatch, permite editar e preserva no backup/restore JSON", () => {
+    const batch = createCardBatch({
+      name: "Fênix Exclusiva",
+      description: "Normal e Foil exclusivas",
+      rarity: "lendaria",
+      imageUrl: "https://example.com/fenix.png",
+      createNormal: true,
+      createFoil: true,
+      excludeFromRarityPacks: true,
+    });
+    assert.equal(batch.error, undefined);
+    assert.equal(batch.cards.length, 2);
+    assert.ok(batch.cards.every((c) => c.excludeFromRarityPacks === true));
+
+    // Edição permite desmarcar e remarcar mantendo raridade imutável
+    const normalCard = batch.cards.find((c) => !c.isFoil)!;
+    const editedOff = editCardDefinition(normalCard, { excludeFromRarityPacks: false }).card!;
+    assert.equal(editedOff.excludeFromRarityPacks, undefined);
+    assert.equal(editedOff.rarity, "lendaria");
+
+    const editedOn = editCardDefinition(editedOff, { excludeFromRarityPacks: true }).card!;
+    assert.equal(editedOn.excludeFromRarityPacks, true);
+    assert.equal(editedOn.rarity, "lendaria");
+
+    // Backup/restore JSON preserva excludeFromRarityPacks
+    const backupJson = exportCardsCatalogBackup([editedOn, editedOff]);
+    const restored = parseCardsCatalogBackup(backupJson);
+    assert.equal(restored.error, undefined);
+    assert.equal(restored.cards.length, 1); // mesmo id -> deduplicado
+
+    const foilCard = batch.cards.find((c) => c.isFoil)!;
+    const backupPairJson = exportCardsCatalogBackup([editedOff, foilCard]);
+    const restoredPair = parseCardsCatalogBackup(backupPairJson);
+    assert.equal(restoredPair.cards.length, 2);
+    const restoredNormal = restoredPair.cards.find((c) => c.id === editedOff.id)!;
+    const restoredFoil = restoredPair.cards.find((c) => c.id === foilCard.id)!;
+    assert.equal(restoredNormal.excludeFromRarityPacks, undefined);
+    assert.equal(restoredFoil.excludeFromRarityPacks, true);
+  });
+
+  it("computeCardsDiscoveryReport consolida cartas descobertas, faltantes, cópias e filtro ADM/Teste", () => {
+    const c1 = createCardDefinition({
+      name: "Carta A",
+      description: "A",
+      rarity: "comum",
+      imageUrl: "https://example.com/a.png",
+    }).card!;
+    const c2 = createCardDefinition({
+      name: "Carta B",
+      description: "B",
+      rarity: "rara",
+      imageUrl: "https://example.com/b.png",
+    }).card!;
+    const c3 = createCardDefinition({
+      name: "Carta C",
+      description: "C",
+      rarity: "lendaria",
+      imageUrl: "https://example.com/c.png",
+    }).card!;
+
+    const players = [
+      { id: "p1", nick: "aluno1", cards: { [c1.id]: 3, [c2.id]: 1, carta_removida: 5 } },
+      { id: "p2", nick: "aluno2", cards: { [c1.id]: 2 } },
+      { id: "admin-1", nick: "adm", isAdmin: true, cards: { [c3.id]: 4 } },
+    ];
+
+    // Sem ADM/Teste (padrão)
+    const reportStudents = computeCardsDiscoveryReport([c1, c2, c3], players);
+    assert.equal(reportStudents.totalCatalogCards, 3);
+    assert.equal(reportStudents.discoveredCount, 2);
+    assert.equal(reportStudents.undiscoveredCount, 1);
+    assert.equal(reportStudents.playersEvaluatedCount, 2);
+    assert.equal(reportStudents.totalCopiesInCirculation, 6);
+    assert.deepEqual(reportStudents.byCardId[c1.id], {
+      cardId: c1.id,
+      discovered: true,
+      totalCopies: 5,
+      uniqueOwners: 2,
+    });
+    assert.deepEqual(reportStudents.byCardId[c2.id], {
+      cardId: c2.id,
+      discovered: true,
+      totalCopies: 1,
+      uniqueOwners: 1,
+    });
+    assert.deepEqual(reportStudents.byCardId[c3.id], {
+      cardId: c3.id,
+      discovered: false,
+      totalCopies: 0,
+      uniqueOwners: 0,
+    });
+
+    // Incluindo ADM/Teste
+    const reportAll = computeCardsDiscoveryReport([c1, c2, c3], players, {
+      includeAdminAndTest: true,
+    });
+    assert.equal(reportAll.discoveredCount, 3);
+    assert.equal(reportAll.undiscoveredCount, 0);
+    assert.equal(reportAll.playersEvaluatedCount, 3);
+    assert.equal(reportAll.totalCopiesInCirculation, 10);
+    assert.equal(reportAll.byCardId[c3.id].totalCopies, 4);
+    assert.equal(reportAll.byCardId[c3.id].uniqueOwners, 1);
   });
 });

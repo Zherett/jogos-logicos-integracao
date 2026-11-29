@@ -5615,6 +5615,9 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                 <AdminCardsTab
                   draft={draft}
                   setDraft={setDraft}
+                  students={registeredStudents}
+                  syncingStudents={syncingRoster}
+                  onSyncStudents={handleRefreshRoster}
                   onSaveConfig={async (nextCfg, opts) => {
                     await auth.updateAdminConfig(nextCfg, {
                       domain: opts?.allowCardsCatalogWrite ? "cards" : "packs",

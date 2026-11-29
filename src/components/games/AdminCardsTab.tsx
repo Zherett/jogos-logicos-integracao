@@ -13,6 +13,11 @@ import {
   Save,
   Download,
   Upload,
+  RefreshCw,
+  AlertTriangle,
+  Users,
+  CheckCircle2,
+  Clock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,6 +31,7 @@ import {
   CARD_PACK_ICONS,
   CARD_RARITIES,
   CARD_RARITY_META,
+  computeCardsDiscoveryReport,
   createCardBatch,
   DEFAULT_CARD_FOIL_CHANCE_PERCENT,
   editCardDefinition,
@@ -52,7 +58,12 @@ import { DUNGEON_CARD_SKILL_LIST } from "@/lib/dungeon-config";
 import { resolveCardDungeonBonus } from "@/lib/dungeon-engine";
 import type { PlatformAdminConfig } from "@/lib/game-codes";
 import { usePlayerAuth } from "@/lib/player-auth";
-import { getLastAdminCloudSyncError, type PushAdminConfigOptions } from "@/lib/playfab";
+import {
+  getAllRegisteredPlayers,
+  getLastAdminCloudSyncError,
+  type PlayerProfile,
+  type PushAdminConfigOptions,
+} from "@/lib/playfab";
 import { CollectibleCardView } from "./CollectibleCardView";
 import { CardPagination, paginateItems } from "./CardPagination";
 import { PackIconSvg, PackOpeningModal, type PackOpenOutcome } from "./PackOpeningModal";
@@ -64,9 +75,19 @@ interface AdminCardsTabProps {
     nextCfg: PlatformAdminConfig,
     options?: PushAdminConfigOptions,
   ) => Promise<void> | void;
+  students?: PlayerProfile[];
+  syncingStudents?: boolean;
+  onSyncStudents?: () => Promise<void> | void;
 }
 
-export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabProps) {
+export function AdminCardsTab({
+  draft,
+  setDraft,
+  onSaveConfig,
+  students,
+  syncingStudents = false,
+  onSyncStudents,
+}: AdminCardsTabProps) {
   const auth = usePlayerAuth();
   const cards = useMemo(() => draft.cardsCatalog ?? [], [draft.cardsCatalog]);
   const packs = useMemo(() => mergeWithDefaultCardPacks(draft.cardPacks), [draft.cardPacks]);
@@ -84,9 +105,13 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
   const [cardColorVariant, setCardColorVariant] = useState<CardColorVariant>(1);
   const [createNormal, setCreateNormal] = useState(true);
   const [cardFoil, setCardFoil] = useState(true);
+  const [cardExcludeFromRarityPacks, setCardExcludeFromRarityPacks] = useState(false);
   const [cardDungeonSkill, setCardDungeonSkill] = useState<DungeonCardSkillId | "">("");
   const [cardError, setCardError] = useState<string | null>(null);
   const [rarityFilter, setRarityFilter] = useState<CardRarity | "todas">("todas");
+  const [discoveryFilter, setDiscoveryFilter] = useState<"todas" | "descobertas" | "faltando">("todas");
+  const [includeAdminAndTest, setIncludeAdminAndTest] = useState(false);
+  const [localSyncingStudents, setLocalSyncingStudents] = useState(false);
   const [cardsPage, setCardsPage] = useState(1);
   const [previewModalCard, setPreviewModalCard] = useState<CardDefinition | null>(null);
   const [pendingImportBackup, setPendingImportBackup] = useState<{
@@ -123,10 +148,76 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
   // Modal de Teste de Abertura de Pacote (ADM)
   const [packToTestOpen, setPackToTestOpen] = useState<CardPackDefinition | null>(null);
 
+  const effectiveStudents = useMemo(
+    () => (Array.isArray(students) ? students : getAllRegisteredPlayers()),
+    [students],
+  );
+
+  const discoveryReport = useMemo(
+    () =>
+      computeCardsDiscoveryReport(cards, effectiveStudents, {
+        includeAdminAndTest,
+      }),
+    [cards, effectiveStudents, includeAdminAndTest],
+  );
+
+  const exclusiveCardsCount = useMemo(
+    () => cards.filter((c) => Boolean(c.excludeFromRarityPacks)).length,
+    [cards],
+  );
+
+  const openPoolEligibleByRarity = useMemo(() => {
+    const counts: Record<CardRarity, number> = {
+      comum: 0,
+      incomum: 0,
+      rara: 0,
+      epica: 0,
+      lendaria: 0,
+    };
+    for (const c of cards) {
+      if (!c.excludeFromRarityPacks) {
+        counts[c.rarity] += 1;
+      }
+    }
+    return counts;
+  }, [cards]);
+
+  const openPackMissingRarities = useMemo(() => {
+    if (!packUseAllCards) return [] as CardRarity[];
+    return CARD_RARITIES.filter(
+      (r) => (Number(packProbs[r]) || 0) > 0 && openPoolEligibleByRarity[r] === 0,
+    );
+  }, [packUseAllCards, packProbs, openPoolEligibleByRarity]);
+
+  const raritiesOnlyExclusive = useMemo(() => {
+    return CARD_RARITIES.filter((r) => {
+      const hasAny = cards.some((c) => c.rarity === r);
+      return hasAny && openPoolEligibleByRarity[r] === 0;
+    });
+  }, [cards, openPoolEligibleByRarity]);
+
   const filteredCards = useMemo(() => {
-    if (rarityFilter === "todas") return cards;
-    return cards.filter((c) => c.rarity === rarityFilter);
-  }, [cards, rarityFilter]);
+    return cards.filter((c) => {
+      if (rarityFilter !== "todas" && c.rarity !== rarityFilter) return false;
+      if (discoveryFilter === "descobertas") {
+        return Boolean(discoveryReport.byCardId[c.id]?.discovered);
+      }
+      if (discoveryFilter === "faltando") {
+        return !discoveryReport.byCardId[c.id]?.discovered;
+      }
+      return true;
+    });
+  }, [cards, rarityFilter, discoveryFilter, discoveryReport]);
+
+  async function handleSyncStudentsClick() {
+    if (!onSyncStudents || syncingStudents || localSyncingStudents) return;
+    setLocalSyncingStudents(true);
+    try {
+      await onSyncStudents();
+    } finally {
+      setLocalSyncingStudents(false);
+    }
+  }
 
   const autoSeededRef = useRef(false);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -260,6 +351,7 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
     setCardColorVariant(1);
     setCreateNormal(true);
     setCardFoil(true);
+    setCardExcludeFromRarityPacks(false);
     setCardDungeonSkill("");
     setCardError(null);
   }
@@ -273,6 +365,7 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
     setCardImageFit(card.imageFit ?? "contain-blur");
     setCardColorVariant(card.colorVariant === 2 || card.colorVariant === 3 ? card.colorVariant : 1);
     setCardFoil(Boolean(card.isFoil));
+    setCardExcludeFromRarityPacks(Boolean(card.excludeFromRarityPacks));
     setCardDungeonSkill(card.dungeonSkillId ?? "");
     setCardError(null);
     setSection("cartas");
@@ -293,6 +386,7 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
         imageFit: cardImageFit,
         colorVariant: cardColorVariant,
         isFoil: cardFoil,
+        excludeFromRarityPacks: cardExcludeFromRarityPacks,
         dungeonSkillId: cardDungeonSkill ? cardDungeonSkill : null,
       });
       if (!res.card) {
@@ -310,6 +404,7 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
         colorVariant: cardColorVariant,
         createNormal,
         createFoil: cardFoil,
+        excludeFromRarityPacks: cardExcludeFromRarityPacks,
         dungeonSkillId: cardDungeonSkill ? cardDungeonSkill : null,
       });
       if (res.error || res.cards.length === 0) {
@@ -755,6 +850,28 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
                 />
               </label>
 
+              <label
+                htmlFor="card-exclude-rarity-packs"
+                className="flex items-center justify-between gap-3 rounded-xl border bg-background/70 px-3 py-2.5 cursor-pointer transition-colors hover:bg-secondary/40"
+              >
+                <span className="flex items-start gap-2 text-xs font-bold text-foreground">
+                  <Lock className="h-4 w-4 shrink-0 mt-0.5 text-rose-500" />
+                  <span>
+                    Exclusiva de pacotes específicos (não cai por raridade)
+                    <span className="block text-[10px] font-normal text-muted-foreground">
+                      Fica fora dos pacotes abertos por raridade; só pode sair em pacotes onde esta carta for selecionada manualmente.
+                    </span>
+                  </span>
+                </span>
+                <input
+                  id="card-exclude-rarity-packs"
+                  type="checkbox"
+                  checked={cardExcludeFromRarityPacks}
+                  onChange={(e) => setCardExcludeFromRarityPacks(e.target.checked)}
+                  className="h-4 w-4 shrink-0 accent-rose-500 cursor-pointer"
+                />
+              </label>
+
               {cardError && (
                 <p className="rounded-xl bg-destructive/15 px-3 py-2 text-xs font-semibold text-destructive">
                   {cardError}
@@ -867,9 +984,107 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
               </div>
             </div>
 
+            {/* Painel de Descoberta dos Jogadores (em Pílulas) */}
+            <div className="rounded-2xl border bg-card/70 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscoveryFilter("todas");
+                      setCardsPage(1);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold border transition-colors ${
+                      discoveryFilter === "todas"
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-background text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Package className="h-3 w-3" />
+                    Todas ({discoveryReport.totalCatalogCards})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscoveryFilter("descobertas");
+                      setCardsPage(1);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold border transition-colors ${
+                      discoveryFilter === "descobertas"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20"
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    Descobertas ({discoveryReport.discoveredCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscoveryFilter("faltando");
+                      setCardsPage(1);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold border transition-colors ${
+                      discoveryFilter === "faltando"
+                        ? "bg-amber-600 text-white border-amber-600"
+                        : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/20"
+                    }`}
+                  >
+                    <Clock className="h-3 w-3" />
+                    Faltam descobrir ({discoveryReport.undiscoveredCount})
+                  </button>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border bg-secondary/50 px-3 py-1 text-[11px] font-semibold text-muted-foreground">
+                    <Users className="h-3 w-3" />
+                    {discoveryReport.totalCopiesInCirculation} cópia(s) em {discoveryReport.playersEvaluatedCount} jogador(es)
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeAdminAndTest}
+                      onChange={(e) => setIncludeAdminAndTest(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-primary cursor-pointer"
+                    />
+                    Incluir ADM/Teste
+                  </label>
+                  {onSyncStudents && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={syncingStudents || localSyncingStudents}
+                      onClick={() => void handleSyncStudentsClick()}
+                      className="h-7 rounded-full text-[11px] font-bold"
+                      title="Sincroniza os perfis dos jogadores na nuvem para atualizar as descobertas"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 mr-1 ${syncingStudents || localSyncingStudents ? "animate-spin" : ""}`}
+                      />
+                      {syncingStudents || localSyncingStudents ? "Atualizando..." : "Atualizar"}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {raritiesOnlyExclusive.length > 0 && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    Aviso: todas as cartas de raridade{" "}
+                    <strong>
+                      {raritiesOnlyExclusive.map((r) => CARD_RARITY_META[r].label).join(", ")}
+                    </strong>{" "}
+                    estão marcadas como exclusivas. Em pacotes abertos por raridade, o sorteio fará fallback para outra raridade disponível.
+                  </span>
+                </div>
+              )}
+            </div>
+
             {filteredCards.length === 0 ? (
               <div className="rounded-2xl border border-dashed p-8 text-center text-xs text-muted-foreground">
-                Nenhuma carta cadastrada neste filtro ainda. Crie a primeira acima!
+                Nenhuma carta encontrada neste filtro.
               </div>
             ) : (
               (() => {
@@ -879,6 +1094,12 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                       {cardsPagination.pageItems.map((card) => {
                   const dungeonBonus = resolveCardDungeonBonus(card);
+                  const discoveryStat = discoveryReport.byCardId[card.id] ?? {
+                    cardId: card.id,
+                    discovered: false,
+                    totalCopies: 0,
+                    uniqueOwners: 0,
+                  };
                   return (
                   <div key={card.id} className="space-y-1.5">
                     <CollectibleCardView
@@ -886,10 +1107,35 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
                       compact
                       onClick={() => setPreviewModalCard(card)}
                     />
-                    <div className="px-1 text-center">
+                    <div className="px-1 flex flex-wrap items-center justify-center gap-1">
                       <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
                         {dungeonBonus.skillEmoji} {dungeonBonus.skillName} (+{dungeonBonus.totalPowerPercent}%)
                       </span>
+                      {card.excludeFromRarityPacks && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300"
+                          title="Não cai em pacotes abertos por raridade; apenas em pacotes selecionados"
+                        >
+                          <Lock className="h-2.5 w-2.5" /> Exclusiva
+                        </span>
+                      )}
+                      {discoveryStat.discovered ? (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300"
+                          title={`${discoveryStat.totalCopies} cópia(s) distribuída(s) entre ${discoveryStat.uniqueOwners} jogador(es)`}
+                        >
+                          <CheckCircle2 className="h-2.5 w-2.5" />
+                          {discoveryStat.totalCopies} obtida{discoveryStat.totalCopies === 1 ? "" : "s"} • {discoveryStat.uniqueOwners} jog.
+                        </span>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300"
+                          title="Nenhum jogador obteve esta carta ainda"
+                        >
+                          <Clock className="h-2.5 w-2.5" />
+                          Não descoberta (0)
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center justify-between gap-1 px-1">
                       <Button
@@ -1183,10 +1429,28 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
                     <Switch checked={packUseAllCards} onCheckedChange={setPackUseAllCards} />
                   </div>
                 </div>
+                {packUseAllCards && exclusiveCardsCount > 0 && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Cartas marcadas como <strong>Exclusivas</strong> ({exclusiveCardsCount}) ficam automaticamente de fora deste pacote aberto por raridade.
+                  </p>
+                )}
+                {packUseAllCards && openPackMissingRarities.length > 0 && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <span>
+                      Atenção: não há cartas elegíveis (não-exclusivas) para{" "}
+                      <strong>
+                        {openPackMissingRarities.map((r) => CARD_RARITY_META[r].label).join(", ")}
+                      </strong>
+                      . Se cair essa raridade no sorteio, o sistema fará fallback para a raridade disponível mais próxima.
+                    </span>
+                  </div>
+                )}
                 {!packUseAllCards && (
-                  <div className="max-h-40 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-1">
+                  <div className="max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pt-1">
                     {cards.map((c) => {
                       const selected = packSelectedCardIds.includes(c.id);
+                      const rarityMeta = CARD_RARITY_META[c.rarity];
                       return (
                         <button
                           key={c.id}
@@ -1196,14 +1460,31 @@ export function AdminCardsTab({ draft, setDraft, onSaveConfig }: AdminCardsTabPr
                               selected ? prev.filter((id) => id !== c.id) : [...prev, c.id],
                             )
                           }
-                          className={`flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-left text-[11px] font-semibold transition-colors ${
+                          className={`flex items-center justify-between gap-1.5 rounded-xl border px-2 py-1.5 text-left text-[11px] font-semibold transition-colors ${
                             selected
                               ? "border-primary bg-primary/10 text-foreground"
-                              : "bg-background text-muted-foreground"
+                              : "bg-background text-muted-foreground hover:text-foreground"
                           }`}
                         >
-                          <Check className={`h-3 w-3 shrink-0 ${selected ? "opacity-100 text-primary" : "opacity-20"}`} />
-                          <span className="truncate">{c.name}</span>
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <Check className={`h-3 w-3 shrink-0 ${selected ? "opacity-100 text-primary" : "opacity-20"}`} />
+                            <span className="truncate">{c.name}</span>
+                          </span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            <span className={`rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${rarityMeta.badgeClass}`}>
+                              {rarityMeta.label}
+                            </span>
+                            {c.isFoil && (
+                              <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-700 dark:text-amber-300">
+                                Foil
+                              </span>
+                            )}
+                            {c.excludeFromRarityPacks && (
+                              <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-bold text-rose-700 dark:text-rose-300">
+                                Exclusiva
+                              </span>
+                            )}
+                          </span>
                         </button>
                       );
                     })}
