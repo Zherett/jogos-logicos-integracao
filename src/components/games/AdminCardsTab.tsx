@@ -1101,43 +1101,47 @@ export function AdminCardsTab({
                     uniqueOwners: 0,
                   };
                   return (
-                  <div key={card.id} className="space-y-1.5">
+                  <div key={card.id} className="flex flex-col gap-1.5 h-full">
                     <CollectibleCardView
                       card={card}
                       compact
                       onClick={() => setPreviewModalCard(card)}
                     />
-                    <div className="px-1 flex flex-wrap items-center justify-center gap-1">
-                      <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
-                        {dungeonBonus.skillEmoji} {dungeonBonus.skillName} (+{dungeonBonus.totalPowerPercent}%)
-                      </span>
-                      {card.excludeFromRarityPacks && (
-                        <span
-                          className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300"
-                          title="Não cai em pacotes abertos por raridade; apenas em pacotes selecionados"
-                        >
-                          <Lock className="h-2.5 w-2.5" /> Exclusiva
+                    <div className="px-1 flex flex-col items-center gap-1">
+                      <div className="flex flex-wrap items-center justify-center gap-1">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
+                          {dungeonBonus.skillEmoji} {dungeonBonus.skillName} (+{dungeonBonus.totalPowerPercent}%)
                         </span>
-                      )}
-                      {discoveryStat.discovered ? (
-                        <span
-                          className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300"
-                          title={`${discoveryStat.totalCopies} cópia(s) distribuída(s) entre ${discoveryStat.uniqueOwners} jogador(es)`}
-                        >
-                          <CheckCircle2 className="h-2.5 w-2.5" />
-                          {discoveryStat.totalCopies} obtida{discoveryStat.totalCopies === 1 ? "" : "s"} • {discoveryStat.uniqueOwners} jog.
-                        </span>
-                      ) : (
-                        <span
-                          className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300"
-                          title="Nenhum jogador obteve esta carta ainda"
-                        >
-                          <Clock className="h-2.5 w-2.5" />
-                          Não descoberta (0)
-                        </span>
-                      )}
+                        {card.excludeFromRarityPacks && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300"
+                            title="Não cai em pacotes abertos por raridade; apenas em pacotes selecionados"
+                          >
+                            <Lock className="h-2.5 w-2.5" /> Exclusiva
+                          </span>
+                        )}
+                      </div>
+                      <div className="w-full flex items-center justify-center">
+                        {discoveryStat.discovered ? (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300"
+                            title={`${discoveryStat.totalCopies} cópia(s) distribuída(s) entre ${discoveryStat.uniqueOwners} jogador(es)`}
+                          >
+                            <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
+                            {discoveryStat.totalCopies} obtida{discoveryStat.totalCopies === 1 ? "" : "s"} • {discoveryStat.uniqueOwners} jog.
+                          </span>
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300"
+                            title="Nenhum jogador obteve esta carta ainda"
+                          >
+                            <Clock className="h-2.5 w-2.5 shrink-0" />
+                            Não descoberta (0)
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between gap-1 px-1">
+                    <div className="mt-auto flex items-center justify-between gap-1 px-1">
                       <Button
                         type="button"
                         variant="outline"
