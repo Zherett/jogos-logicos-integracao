@@ -4,7 +4,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Input } from "@/components/ui/input";
 import {
   filterMedalsByQuery,
-  RARITY_INFO,
+  getMedalRarityInfo,
   type MedalDefinition,
 } from "@/lib/medals-catalog";
 
@@ -42,21 +42,22 @@ export function MedalPicker({ medals, value, onChange, id }: MedalPickerProps) {
           aria-expanded={open}
           className="flex h-10 w-full items-center justify-between gap-2 rounded-xl border bg-background px-3 text-left text-xs font-bold hover:bg-secondary/40 transition-colors cursor-pointer"
         >
-          {selectedMedal ? (
-            <span className="flex items-center gap-2 truncate">
-              <span
-                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-black uppercase ${
-                  RARITY_INFO[selectedMedal.rarity]?.badgeBgClass ?? "bg-secondary"
-                } ${RARITY_INFO[selectedMedal.rarity]?.textColor ?? "text-foreground"}`}
-              >
-                {RARITY_INFO[selectedMedal.rarity]?.label ?? selectedMedal.rarity}
+          {selectedMedal ? (() => {
+            const selectedRarity = getMedalRarityInfo(selectedMedal.rarity);
+            return (
+              <span className="flex items-center gap-2 truncate">
+                <span
+                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-black uppercase ${selectedRarity.badgeBgClass} ${selectedRarity.textColor}`}
+                >
+                  {selectedRarity.label}
+                </span>
+                <span className="truncate text-foreground">{selectedMedal.title}</span>
+                <span className="hidden sm:inline truncate text-muted-foreground font-normal">
+                  — {selectedMedal.description}
+                </span>
               </span>
-              <span className="truncate text-foreground">{selectedMedal.title}</span>
-              <span className="hidden sm:inline truncate text-muted-foreground font-normal">
-                — {selectedMedal.description}
-              </span>
-            </span>
-          ) : (
+            );
+          })() : (
             <span className="text-muted-foreground">Selecione uma medalha...</span>
           )}
           <ChevronsUpDown className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -96,7 +97,7 @@ export function MedalPicker({ medals, value, onChange, id }: MedalPickerProps) {
           ) : (
             filteredMedals.map((m) => {
               const isSelected = m.id === (selectedMedal?.id ?? value);
-              const rarity = RARITY_INFO[m.rarity];
+              const rarity = getMedalRarityInfo(m.rarity);
               return (
                 <button
                   key={m.id}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   Trophy,
@@ -38,7 +38,7 @@ import {
   TOURNAMENT_MIN_LEVEL,
   type TournamentRankId,
 } from "@/lib/weekly-tournament";
-import { stageForPlayer } from "@/lib/player-profile";
+import { stageForProfile } from "@/lib/player-profile";
 import { RankedPathTrack } from "./RankedPathTrack";
 import { TournamentRankBadge } from "./TournamentRankBadge";
 
@@ -62,12 +62,12 @@ export function WeeklyTournamentDialog({
   const [rulesOpen, setRulesOpen] = useState(false);
   const [claimFeedback, setClaimFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [claimingMilestone, setClaimingMilestone] = useState(false);
+  const claimingMilestoneRef = useRef(false);
   const [confirmPaidOpen, setConfirmPaidOpen] = useState(false);
   const [spendingEntry, setSpendingEntry] = useState(false);
+  const payingEntryRef = useRef(false);
 
-  const myStageId = profile
-    ? stageForPlayer(profile.school, profile.birthdate, new Date(), profile.ageStage).id
-    : "etapa_1";
+  const myStageId = profile ? stageForProfile(profile).id : "etapa_1";
 
   useEffect(() => {
     if (!open) return;
@@ -163,7 +163,7 @@ export function WeeklyTournamentDialog({
   );
 
   async function handleClaimMilestone(rankId: TournamentRankId, reward: RankedMilestoneReward) {
-    if (!profile || claimingMilestone) return;
+    if (!profile || claimingMilestone || claimingMilestoneRef.current) return;
     if (reward.type === "card_pack" && !allowShopRewards) {
       setClaimFeedback({
         tone: "error",
@@ -178,6 +178,7 @@ export function WeeklyTournamentDialog({
       });
       return;
     }
+    claimingMilestoneRef.current = true;
     setClaimingMilestone(true);
     setClaimFeedback(null);
     try {
@@ -214,6 +215,7 @@ export function WeeklyTournamentDialog({
             : "Sem conexão ou sessão expirada. Faça login novamente para resgatar.",
       });
     } finally {
+      claimingMilestoneRef.current = false;
       setClaimingMilestone(false);
     }
   }
@@ -641,13 +643,13 @@ export function WeeklyTournamentDialog({
               className="flex-1 rounded-2xl font-bold bg-amber-600 hover:bg-amber-700 text-white"
               disabled={spendingEntry}
               onClick={async () => {
-                if (!profile) return;
+                if (!profile || spendingEntry || payingEntryRef.current) return;
+                payingEntryRef.current = true;
                 setSpendingEntry(true);
                 try {
                   const res = await spendPaidTournamentEntry(profile.id, snap.paidCost);
                   if (!res.ok) {
                     alert(res.error ?? "Não foi possível deduzir os pontos.");
-                    setSpendingEntry(false);
                     return;
                   }
                   await auth.refresh();
@@ -658,6 +660,7 @@ export function WeeklyTournamentDialog({
                   const msg = e instanceof Error ? e.message : "Erro ao iniciar partida paga.";
                   alert(msg);
                 } finally {
+                  payingEntryRef.current = false;
                   setSpendingEntry(false);
                 }
               }}

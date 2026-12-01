@@ -17,6 +17,7 @@ import {
   type NewspaperAccentTone,
 } from "@/lib/newspaper";
 import { getAllRegisteredPlayers } from "@/lib/playfab";
+import { getOfficialNow } from "@/lib/official-time";
 import { loadGameRecords } from "@/lib/game-records";
 import { getCachedMedalPioneers } from "@/lib/medal-pioneers";
 
@@ -83,18 +84,38 @@ export function DynamicNewspaper() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [tabVisible, setTabVisible] = useState(
+    () => typeof document === "undefined" || document.visibilityState !== "hidden",
+  );
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
   const touchStartX = useRef<number | null>(null);
 
   useEffect(() => {
     const bump = () => setRefreshTick((t) => t + 1);
+    const onVisibilityChange = () => {
+      const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
+      setTabVisible(visible);
+      if (visible) {
+        bump();
+      }
+    };
     window.addEventListener("desafios:game-records-updated", bump);
     window.addEventListener("desafios:registry-updated", bump);
-    // Verifica periodicamente se virou a edição das 20h
-    const editionCheck = window.setInterval(bump, 60_000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    // Verifica periodicamente se virou a edição (apenas com a aba visível)
+    const editionCheck = window.setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+        bump();
+      }
+    }, 60_000);
     return () => {
       window.removeEventListener("desafios:game-records-updated", bump);
       window.removeEventListener("desafios:registry-updated", bump);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       window.clearInterval(editionCheck);
     };
   }, []);
@@ -108,24 +129,24 @@ export function DynamicNewspaper() {
       players,
       records,
       pioneers,
-      now: new Date(),
+      now: getOfficialNow(),
     });
   }, [refreshTick]);
 
   const editionKey = useMemo(() => {
     void refreshTick;
-    return getNewspaperEditionKey(new Date());
+    return getNewspaperEditionKey(getOfficialNow());
   }, [refreshTick]);
 
   const safeIndex = articles.length > 0 ? activeIndex % articles.length : 0;
 
   useEffect(() => {
-    if (paused || articles.length <= 1 || inspectedPlayerId) return;
+    if (paused || !tabVisible || articles.length <= 1 || inspectedPlayerId) return;
     const timer = window.setInterval(() => {
       setActiveIndex((prev) => (prev + 1) % articles.length);
     }, SLIDE_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [paused, articles.length, inspectedPlayerId]);
+  }, [paused, tabVisible, articles.length, inspectedPlayerId]);
 
   const goPrev = () => {
     if (articles.length <= 1) return;
@@ -162,6 +183,9 @@ export function DynamicNewspaper() {
       onMouseLeave={() => setPaused(false)}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => {
+        touchStartX.current = null;
+      }}
       className={`relative overflow-hidden rounded-3xl border-2 ${currentTone.border} bg-gradient-to-br ${currentTone.bg} shadow-lg transition-colors duration-500`}
     >
       {/* Cabeçalho do Jornal */}

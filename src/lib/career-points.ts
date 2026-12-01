@@ -467,11 +467,26 @@ export function checkLevelPromotionPoints(
 }
 
 let cachedBaseMedalRarityMap: Map<string, MedalRarity> | null = null;
+let cachedMedalRarityCatalogSignature = "__uninitialized__";
 
 function getBaseMedalRarityMap(): Map<string, MedalRarity> {
-  if (!cachedBaseMedalRarityMap) {
-    cachedBaseMedalRarityMap = new Map(getAllAvailableMedals().map((m) => [m.id, m.rarity]));
+  let rawCfg = "";
+  if (typeof window !== "undefined") {
+    try {
+      rawCfg =
+        window.localStorage.getItem("desafios-logica-admin-config-v1") ||
+        window.localStorage.getItem("desafios-remote-admin-config-v1") ||
+        "";
+    } catch {
+      rawCfg = "";
+    }
   }
+  if (cachedBaseMedalRarityMap !== null && cachedMedalRarityCatalogSignature === rawCfg) {
+    return cachedBaseMedalRarityMap;
+  }
+  const all = getAllAvailableMedals();
+  cachedBaseMedalRarityMap = new Map(all.map((m) => [m.id, m.rarity]));
+  cachedMedalRarityCatalogSignature = rawCfg;
   return cachedBaseMedalRarityMap;
 }
 
@@ -679,13 +694,13 @@ export function sanitizeInflatedCareerPoints(
 
   const x1WinsPoints = Math.max(0, Math.floor(Number(profile.x1Wins) || 0)) * X1_WIN_POINTS;
 
+  // baseRetro já inclui x1Wins * X1_WIN_POINTS; não somar x1WinsPoints em duplicidade
   const legitimatePoints =
     baseRetro +
     tierPoints +
     loginAndFirstGamePoints +
     flawlessAndRecordPoints +
     rankedWinPoints +
-    x1WinsPoints +
     claimedInboxPoints +
     routineAndChestPoints;
 

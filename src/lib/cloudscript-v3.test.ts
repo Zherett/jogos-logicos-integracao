@@ -273,7 +273,7 @@ describe("PlayFab CloudScript v3 (sandbox server-side)", () => {
           { StatisticName: "XP_Season_Current", Value: 250 },
           { StatisticName: "XP_Season_etapa_1", Value: 250 },
           { StatisticName: "Best_logica_Current", Value: 99999 },
-          { StatisticName: "Best_robogrid_etapa_2", Value: 1500 },
+          { StatisticName: "Best_robogrid_etapa_2", Value: 2500 },
           { StatisticName: "School_agenor_smith_XP", Value: 300 },
           { StatisticName: "School_hacker_XP", Value: 99999 },
           { StatisticName: "Best_inexistente_Current", Value: 99999 },
@@ -289,7 +289,7 @@ describe("PlayFab CloudScript v3 (sandbox server-side)", () => {
     assert.equal(st.XP_Season_Current, 250);
     assert.equal(st.XP_Season_etapa_1, 250);
     assert.equal(st.Best_logica_Current, 480);
-    assert.equal(st.Best_robogrid_etapa_2, 1000);
+    assert.equal(st.Best_robogrid_etapa_2, 1500);
     assert.equal(st.School_agenor_smith_XP, 300);
     assert.equal(st.School_hacker_XP, undefined);
     assert.equal(st.Best_inexistente_Current, undefined);

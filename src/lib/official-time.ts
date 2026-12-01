@@ -29,8 +29,11 @@ export interface CoariTimeParts {
 let officialClockOffsetMs: number | null = null;
 let officialClockBaseUtcMs: number | null = null;
 let officialClockBasePerfMs: number | null = null;
+let officialClockBaseWallMs: number | null = null;
 let lastOfficialClockSyncPerfMs = 0;
 let inFlightOfficialClockSync: Promise<number | null> | null = null;
+const officialClockWakeHandlers = new Set<() => void>();
+let wakeListenerRegistered = false;
 
 function getMonotonicMs(): number {
   if (typeof performance !== "undefined" && typeof performance.now === "function") {
@@ -77,6 +80,7 @@ export function setOfficialClockSample(serverUtcMs: number, rttMs = 0): number {
   const estimatedUtcMs = Math.round(serverUtcMs + halfRtt);
   officialClockBaseUtcMs = estimatedUtcMs;
   officialClockBasePerfMs = perfNow;
+  officialClockBaseWallMs = Date.now();
   officialClockOffsetMs = estimatedUtcMs - Date.now();
   lastOfficialClockSyncPerfMs = perfNow;
   return estimatedUtcMs;
@@ -88,11 +92,13 @@ export function __setOfficialClockOffsetForTests(offsetMs: number | null): void 
   if (offsetMs === null) {
     officialClockBaseUtcMs = null;
     officialClockBasePerfMs = null;
+    officialClockBaseWallMs = null;
     lastOfficialClockSyncPerfMs = 0;
   } else {
     const perfNow = getMonotonicMs();
     officialClockBaseUtcMs = Date.now() + offsetMs;
     officialClockBasePerfMs = perfNow;
+    officialClockBaseWallMs = Date.now();
     lastOfficialClockSyncPerfMs = perfNow;
   }
 }
@@ -100,6 +106,49 @@ export function __setOfficialClockOffsetForTests(offsetMs: number | null): void 
 export function resetOfficialClockForTests(): void {
   __setOfficialClockOffsetForTests(null);
   inFlightOfficialClockSync = null;
+}
+
+/**
+ * Detecta salto de relógio após hibernação/suspensão comparando wall clock vs tempo monotônico.
+ * Quando excede `thresholdMs`, invalida o cache de TTL do sync para forçar novo GetTime.
+ */
+export function detectOfficialClockSleepDrift(thresholdMs = 30_000): boolean {
+  if (officialClockBaseWallMs === null || officialClockBasePerfMs === null) {
+    return false;
+  }
+  const wallDelta = Date.now() - officialClockBaseWallMs;
+  const monoDelta = getMonotonicMs() - officialClockBasePerfMs;
+  if (Math.abs(wallDelta - monoDelta) > thresholdMs) {
+    lastOfficialClockSyncPerfMs = 0;
+    return true;
+  }
+  return false;
+}
+
+function ensureWakeVisibilityListener(): void {
+  if (wakeListenerRegistered || typeof document === "undefined" || typeof document.addEventListener !== "function") {
+    return;
+  }
+  wakeListenerRegistered = true;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && detectOfficialClockSleepDrift()) {
+      for (const cb of officialClockWakeHandlers) {
+        try {
+          cb();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  });
+}
+
+export function registerOfficialClockWakeHandler(cb: () => void): () => void {
+  officialClockWakeHandlers.add(cb);
+  ensureWakeVisibilityListener();
+  return () => {
+    officialClockWakeHandlers.delete(cb);
+  };
 }
 
 export type OfficialTimeSampleInput =

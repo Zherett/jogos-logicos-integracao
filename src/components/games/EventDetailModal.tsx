@@ -28,7 +28,7 @@ import {
   formatEventScopeText,
   DAYS_OF_WEEK,
 } from "@/lib/custom-events";
-import { getAllAvailableMedals, RARITY_INFO } from "@/lib/medals-catalog";
+import { getAllAvailableMedals, getMedalRarityInfo } from "@/lib/medals-catalog";
 import { getAuthoritativeNow } from "@/lib/playfab";
 import { MedalIcon } from "./MedalIcon";
 
@@ -239,7 +239,7 @@ export function EventDetailModal({
                       Medalha do Evento
                     </span>
                     <span className="text-[9px] font-bold text-muted-foreground">
-                      • {RARITY_INFO[linkedMedal.rarity]?.label ?? linkedMedal.rarity}
+                      • {getMedalRarityInfo(linkedMedal.rarity).label}
                     </span>
                   </div>
                   <h4 className="font-display text-xs font-black text-foreground truncate">

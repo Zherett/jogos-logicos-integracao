@@ -41,8 +41,10 @@ function githubPagesSpaPlugin(): Plugin {
         var rest = path.indexOf(base) === 0 ? path.slice(base.length) : path.replace(/^\\/+/, "");
         var search = window.location.search || "";
         var hash = window.location.hash || "";
-        var cleanHash = hash && hash !== "#/" ? hash.replace(/^#/, "") : "";
-        var target = base + "#/" + rest.replace(/^\\/+/, "") + search + cleanHash;
+        var target =
+          hash.indexOf("#/") === 0
+            ? base + hash
+            : base + "#/" + rest.replace(/^\\/+/, "") + search + (hash && hash !== "#/" ? hash : "");
         window.location.replace(target);
       })();
     </script>

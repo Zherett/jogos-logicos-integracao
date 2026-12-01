@@ -34,7 +34,7 @@ import {
   getAgeStageInfo,
   isAdminOrTestAccount,
   isX1WindowOpen,
-  stageForPlayer,
+  stageForProfile,
   X1_DAILY_EXTRA_XP_CAP,
   X1_MIN_LEVEL,
 } from "@/lib/player-profile";
@@ -144,7 +144,7 @@ export function X1ArenaDialog({
     void syncX1ServerClockOffset();
 
     const sendHeartbeat = () => {
-      const pStage = stageForPlayer(profile.school, profile.birthdate, new Date(), profile.ageStage);
+      const pStage = stageForProfile(profile);
       heartbeatOnlinePlayer({
         playerId: profile.id,
         nick: profile.nick,
@@ -376,7 +376,7 @@ export function X1ArenaDialog({
     );
   }
 
-  const myStage = stageForPlayer(profile.school, profile.birthdate, new Date(), profile.ageStage);
+  const myStage = stageForProfile(profile);
   const myNickLower = profile.nick.trim().toLowerCase();
   const snapshot = getX1LobbySnapshot(profile.id, profile.nick);
   const allOtherOnline = snapshot.onlinePlayers.filter(

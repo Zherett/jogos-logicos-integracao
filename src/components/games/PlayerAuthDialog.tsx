@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LogIn, UserPlus, Loader2, Lock, Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -29,6 +29,7 @@ export function PlayerAuthDialog({ open, onOpenChange }: Props) {
   const auth = usePlayerAuth();
   const [tab, setTab] = useState<"entrar" | "criar">("entrar");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   // Login states (Apelido + Senha)
@@ -53,6 +54,15 @@ export function PlayerAuthDialog({ open, onOpenChange }: Props) {
 
   useEffect(() => {
     if (!open) {
+      busyRef.current = false;
+      setBusy(false);
+      setIdentifier("");
+      setPassword("");
+      setNick("");
+      setFullName("");
+      setSignupPassword("");
+      setTurma("");
+      setLgpdAccepted(false);
       setError(null);
       setShowLoginPassword(false);
       setShowSignupPassword(false);
@@ -91,62 +101,67 @@ export function PlayerAuthDialog({ open, onOpenChange }: Props) {
 
   async function submitLoginOrSignup(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || busyRef.current) return;
+    busyRef.current = true;
     setError(null);
 
-    if (tab === "entrar") {
+    try {
+      if (tab === "entrar") {
+        setBusy(true);
+        const res = await auth.signIn(identifier, password);
+
+        if (res.error) {
+          setError(res.error);
+          return;
+        }
+
+        setPassword("");
+        onOpenChange(false);
+        return;
+      }
+
+      // Tab === "criar"
+      if (signupPassword.trim().length < 6) {
+        setError("A senha deve ter pelo menos 6 caracteres (ex: 6 dígitos).");
+        return;
+      }
+      if (!lgpdAccepted) {
+        setError("Confirme a ciência e autorização dos Termos de Uso e Política de Privacidade (LGPD).");
+        return;
+      }
+
+      const resolvedSchool = ageStage === "etapa_3" ? "Nenhuma" : school;
+      const isNoSchool = resolvedSchool === "Nenhuma" || resolvedSchool === "Outro" || ageStage === "etapa_3";
+      const finalGrade = isNoSchool ? null : schoolNeedsGrade(resolvedSchool) ? grade : "5º ano";
+      const finalTurma = isNoSchool ? null : turma.trim() || null;
+
       setBusy(true);
-      const res = await auth.signIn(identifier, password);
-      setBusy(false);
+      const res = await auth.signUp({
+        nick,
+        password: signupPassword.trim(),
+        fullName: abbreviatedPreview || fullName,
+        school: resolvedSchool,
+        grade: finalGrade,
+        turma: finalTurma,
+        ageStage,
+        lgpdConsent: {
+          acceptedAt: new Date().toISOString(),
+          policyVersion: "2026-01",
+          guardianDeclared: true,
+        },
+      });
 
       if (res.error) {
         setError(res.error);
         return;
       }
 
-      setPassword("");
+      setSignupPassword("");
       onOpenChange(false);
-      return;
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-
-    // Tab === "criar"
-    if (signupPassword.trim().length < 6) {
-      setError("A senha deve ter pelo menos 6 caracteres (ex: 6 dígitos).");
-      return;
-    }
-    if (!lgpdAccepted) {
-      setError("Confirme a ciência e autorização dos Termos de Uso e Política de Privacidade (LGPD).");
-      return;
-    }
-
-    const resolvedSchool = ageStage === "etapa_3" ? "Nenhuma" : school;
-    const isNoSchool = resolvedSchool === "Nenhuma" || resolvedSchool === "Outro" || ageStage === "etapa_3";
-    const finalGrade = isNoSchool ? null : schoolNeedsGrade(resolvedSchool) ? grade : "5º ano";
-    const finalTurma = isNoSchool ? null : turma.trim() || null;
-
-    setBusy(true);
-    const res = await auth.signUp({
-      nick,
-      password: signupPassword.trim(),
-      fullName: abbreviatedPreview || fullName,
-      school: resolvedSchool,
-      grade: finalGrade,
-      turma: finalTurma,
-      ageStage,
-      lgpdConsent: {
-        acceptedAt: new Date().toISOString(),
-        policyVersion: "2026-01",
-        guardianDeclared: true,
-      },
-    });
-    setBusy(false);
-
-    if (res.error) {
-      setError(res.error);
-      return;
-    }
-
-    setSignupPassword("");
-    onOpenChange(false);
   }
 
   return (

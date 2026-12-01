@@ -11,13 +11,13 @@ var CLOUDSCRIPT_VERSION = "3.0.0";
 
 var MAX_SCORE_BY_GAME = {
   logica: 480,
-  cartesiano: 900,
-  formas: 800,
-  memoria: 800,
+  cartesiano: 1000,
+  formas: 1000,
+  memoria: 1000,
   variaveis: 1000,
-  robogrid: 1000,
+  robogrid: 1500,
   porcentagem: 900,
-  minado: 350,
+  minado: 1500,
   completar: 900,
   rpg: 3000,
   spacequest: 3000
@@ -29,7 +29,9 @@ var CRITICAL_CONFIG_COLLECTIONS = [
   "noticeSlides",
   "customMedals",
   "customNotifications",
+  "adminMedalNotifications",
   "inboxMessages",
+  "canceledInboxMessageIds",
   "scheduledInboxRules",
   "cardsCatalog",
   "cardPacks",
@@ -38,20 +40,56 @@ var CRITICAL_CONFIG_COLLECTIONS = [
   "aurasCatalog"
 ];
 
+var CORE_CONFIG_KEYS = [
+  "enabledGames",
+  "gameCodes",
+  "masterCode",
+  "requireCodeGate",
+  "showCodeGateCardOnHome",
+  "x1Enabled",
+  "x1ArenaClosed",
+  "x1OpenHour",
+  "x1CloseHour",
+  "x1MinLevel",
+  "x1ForceOpen",
+  "x1AvailableGames",
+  "x1RotationMinutes",
+  "x1MinadoGridSize",
+  "tournamentEnabled",
+  "tournamentGameOverride",
+  "rankedMilestoneRewards",
+  "tournamentPodiumRewards",
+  "rankedOpenHour",
+  "rankedCloseHour",
+  "rankedForceOpen",
+  "dailyXpCap",
+  "gameLevelRequirements",
+  "adminOnlyGames",
+  "pointsToCoinsRate",
+  "coinsConversionEnabled",
+  "useVersionedSeasonStats",
+  "playfabTitleId",
+  "autoRenewSeason",
+  "scheduledResetAt",
+  "scheduledResetClearXp",
+  "seasonStartAt",
+  "seasonEndAt",
+  "seasonDurationDays",
+  "activitySeasonStartAt",
+  "activitySeasonEndAt",
+  "activitySeasonDurationDays",
+  "activitySeasonName",
+  "rankedSeasonStartAt",
+  "rankedSeasonEndAt",
+  "rankedSeasonDurationDays",
+  "rankedSeasonCycleMode",
+  "rankedSeasonName",
+  "rolloutFlags"
+];
+
 var DOMAIN_CONFIG_KEYS = {
-  games: [
-    "enabledGames",
-    "gameCodes",
-    "masterCode",
-    "requireCodeGate",
-    "showCodeGateCardOnHome",
-    "dailyXpCap",
-    "gameLevelRequirements",
-    "adminOnlyGames",
-    "useVersionedSeasonStats",
-    "playfabTitleId",
-    "rolloutFlags"
-  ],
+  core: CORE_CONFIG_KEYS,
+  games: CORE_CONFIG_KEYS,
   x1: [
     "x1Enabled",
     "x1ArenaClosed",
@@ -69,10 +107,14 @@ var DOMAIN_CONFIG_KEYS = {
     "hideAllDefaultNotices",
     "pauseNoticeBoard"
   ],
-  events: ["specialEvents", "events", "recurringEvents"],
-  medals: ["customMedals", "customNotifications"],
+  events: ["specialEvents", "events", "recurringEvents", "customMedals"],
+  medals: ["customMedals", "adminMedalNotifications", "customNotifications"],
   inbox: ["inboxMessages", "canceledInboxMessageIds", "scheduledInboxRules"],
   cards: ["cardsCatalog", "cardPacks", "foilDuplicatesSeededV2", "cardFoilChancePercent"],
+  packs: ["cardPacks"],
+  chests: ["chestsCatalog"],
+  cosmetics: ["avatarsCatalog", "aurasCatalog", "cardPacks"],
+  routine: ["weeklyRoutineConfig", "rolloutFlags", "coinRewardsConfig"],
   store: ["chestsCatalog", "avatarsCatalog", "aurasCatalog", "cardPacks", "coinRewardsConfig", "weeklyRoutineConfig"],
   season: [
     "seasonId",
@@ -84,6 +126,7 @@ var DOMAIN_CONFIG_KEYS = {
     "lastResetAt",
     "scheduledResetAt",
     "scheduledResetClearXp",
+    "resetHistory",
     "activitySeasonId",
     "activitySeasonName",
     "activitySeasonStartAt",
@@ -96,13 +139,13 @@ var DOMAIN_CONFIG_KEYS = {
     "rankedSeasonEndAt",
     "rankedSeasonDurationDays",
     "rankedAutoRenewSeason",
+    "rankedSeasonCycleMode",
     "rankedOpenHour",
     "rankedCloseHour",
     "rankedForceOpen",
     "tournamentEnabled",
     "tournamentGameOverride",
-    "rankedMilestoneRewards",
-    "resetHistory"
+    "rankedMilestoneRewards"
   ]
 };
 
@@ -198,7 +241,7 @@ function isValidSeasonXpStatName(name) {
 }
 
 function parseBestStatGame(name) {
-  var m = name.match(/^Best_([a-z0-9]+)(?:_(?:Current|etapa_[123]))?$/);
+  var m = name.match(/^Best_([a-z0-9]+)(?:_(?:Current|S\d+(?:_etapa_[123])?|etapa_[123]))?$/);
   if (!m) return "";
   return hasOwn(MAX_SCORE_BY_GAME, m[1]) ? m[1] : "";
 }
@@ -207,6 +250,7 @@ function mergeAdminConfigWithProtection(existing, incoming, args) {
   var domain = String((args && args.domain) || "all");
   var allowSeasonChange = Boolean(args && args.allowSeasonChange);
   var allowEmpty = Array.isArray(args && args.allowEmptyCollections) ? args.allowEmptyCollections : [];
+  var clearFields = Array.isArray(args && args.clearFields) ? args.clearFields : [];
   var force = Boolean(args && args.force);
   var base = {};
   var k;
@@ -221,11 +265,26 @@ function mergeAdminConfigWithProtection(existing, incoming, args) {
     for (k in incoming) {
       if (hasOwn(incoming, k)) base[k] = incoming[k];
     }
+    for (var ci = 0; ci < clearFields.length; ci++) {
+      var cfAll = clearFields[ci];
+      if (!hasOwn(incoming, cfAll) || incoming[cfAll] === undefined || incoming[cfAll] === null) {
+        delete base[cfAll];
+      }
+    }
   } else {
     var domainKeys = DOMAIN_CONFIG_KEYS[domain] || [];
     for (var i = 0; i < domainKeys.length; i++) {
       var dk = domainKeys[i];
       if (hasOwn(incoming, dk)) base[dk] = incoming[dk];
+    }
+    for (var cj = 0; cj < clearFields.length; cj++) {
+      var cf = clearFields[cj];
+      if (
+        domainKeys.indexOf(cf) !== -1 &&
+        (!hasOwn(incoming, cf) || incoming[cf] === undefined || incoming[cf] === null)
+      ) {
+        delete base[cf];
+      }
     }
   }
 
@@ -371,7 +430,11 @@ handlers.SavePlatformAdminConfig = function (args, context) {
   }
 
   var merged = mergeAdminConfigWithProtection(existing, args.config, args);
-  merged.configRevision = Math.max(existingRev, incomingRev) + 1;
+  if (args.preserveIncomingRevision === true && hasIncomingRev) {
+    merged.configRevision = Math.max(existingRev, incomingRev);
+  } else {
+    merged.configRevision = Math.max(existingRev, incomingRev) + 1;
+  }
   merged.updatedAt = new Date().toISOString();
   merged.updatedByPlayFabId = currentPlayerId;
 
@@ -481,13 +544,13 @@ handlers.RecordRankedMatch = function (args, context) {
   var rawDelta = Math.max(0, Math.floor(Number(args && args.pointsDelta) || 0));
   var requestedDailyBonus = Boolean(args && args.dailyBonusAwarded);
 
-  // Fórmula autoritativa no servidor: base = max(0, 10 - wrong), máx 3x de evento
-  var baseMatchPoints = Math.max(0, 10 - wrong);
+  // Fórmula autoritativa no servidor: exige participação real (correct > 0 || score > 0) e usa piso 1 (máx 3x evento)
+  var baseMatchPoints = (correct <= 0 && score <= 0) ? 0 : Math.max(1, 10 - wrong);
   var maxMatchDelta = baseMatchPoints * 3;
   var grantedDailyBonus = false;
   var todayKey = getCoariDateKeyFromNow();
 
-  if (requestedDailyBonus && wrong === 0) {
+  if (requestedDailyBonus && wrong === 0 && (correct > 0 || score > 0)) {
     try {
       var internalBonus = server.GetUserInternalData({
         PlayFabId: currentPlayerId,
@@ -1205,7 +1268,9 @@ handlers.ServerPurchaseCosmetic = function (args, context) {
   var rawPrice =
     catalogItem && currency === "coins" && typeof catalogItem.priceCoins === "number"
       ? catalogItem.priceCoins
-      : Number(args && args.price);
+      : catalogItem && currency === "points" && typeof catalogItem.pricePoints === "number"
+        ? catalogItem.pricePoints
+        : Number(args && args.price);
   var price = Math.floor(Number(rawPrice) || 0);
   if (price <= 0 || price > 100000) {
     return { ok: false, error: "Preço inválido para compra na loja." };
@@ -1457,6 +1522,7 @@ handlers.AdminPurgeStudentAccount = function (args, context) {
   var targetPlayFabId = String((args && args.targetPlayFabId) || "").trim();
   var studentId = String((args && args.studentId) || "").trim();
   var nickNormalized = String((args && args.nickNormalized) || "").trim().toLowerCase();
+  var rawNick = String((args && args.nick) || "").trim().toLowerCase();
   var rankedSeasonId = Math.max(1, Math.floor(Number(args && args.rankedSeasonId) || 1));
 
   if (!targetPlayFabId && !studentId && !nickNormalized) {
@@ -1471,7 +1537,7 @@ handlers.AdminPurgeStudentAccount = function (args, context) {
     try {
       server.UpdateUserData({
         PlayFabId: targetPlayFabId,
-        KeysToRemove: ["PlayerProfile", "GameStats", "UnlockedGames"]
+        KeysToRemove: ["PlayerProfile", "GameStats", "UnlockedGames", "PresenceHeartbeat"]
       });
     } catch (e1) {
       // Ignora chave ausente
@@ -1515,6 +1581,11 @@ handlers.AdminPurgeStudentAccount = function (args, context) {
   // 2. Remove chaves do aluno nos SharedGroups principais
   var identifiers = [];
   pushUniqueKey(identifiers, nickNormalized);
+  pushUniqueKey(identifiers, nickNormalized.replace(/[^a-z0-9_]/g, "_"));
+  if (rawNick) {
+    pushUniqueKey(identifiers, rawNick);
+    pushUniqueKey(identifiers, rawNick.replace(/[^a-z0-9_]/g, "_"));
+  }
   pushUniqueKey(identifiers, studentId);
   pushUniqueKey(identifiers, targetPlayFabId);
 
@@ -1532,20 +1603,31 @@ handlers.AdminPurgeStudentAccount = function (args, context) {
 
   var removeSharedKeys = function (groupId, keys) {
     if (!keys || keys.length === 0) return;
-    try {
-      server.UpdateSharedGroupData({
-        SharedGroupId: groupId,
-        KeysToRemove: keys
-      });
+    var removedAny = false;
+    for (var start = 0; start < keys.length; start += 10) {
+      var batch = keys.slice(start, start + 10);
+      try {
+        server.UpdateSharedGroupData({
+          SharedGroupId: groupId,
+          KeysToRemove: batch
+        });
+        removedAny = true;
+      } catch (err) {
+        // SharedGroup pode não existir
+      }
+    }
+    if (removedAny && cleanedGroups.indexOf(groupId) === -1) {
       cleanedGroups.push(groupId);
-    } catch (err) {
-      // SharedGroup pode não existir
     }
   };
 
   removeSharedKeys("SEMED_STUDENT_ROSTER_V1", rosterKeys);
-  removeSharedKeys("TOURNAMENT_SEASON_" + rankedSeasonId, tourKeys);
+  var minSeasonClean = Math.max(1, rankedSeasonId - 2);
+  for (var sIdx = rankedSeasonId; sIdx >= minSeasonClean; sIdx--) {
+    removeSharedKeys("TOURNAMENT_SEASON_" + sIdx, tourKeys);
+  }
   removeSharedKeys("SEMED_PRESENCE_V3", presenceKeys);
+  removeSharedKeys("SEMED_PRESENCE_V2", presenceKeys);
 
   // 3. Remove recibos de inbox em SEMED_ADMIN_NOTIFICATIONS_V1
   try {

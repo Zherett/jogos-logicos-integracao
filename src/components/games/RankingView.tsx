@@ -29,7 +29,7 @@ import {
   resolveDefaultRankingCategory,
   SCHOOLS,
   splitStudentNameForPrivacy,
-  stageForPlayer,
+  stageForProfile,
   type AgeStageId,
   type RankingFilterCategory,
 } from "@/lib/player-profile";
@@ -145,13 +145,14 @@ function Leaderboard10SlotsSkeleton() {
 
 interface RankingViewProps {
   initialTab?: RankingTabKind;
+  onTabChange?: (tab: RankingTabKind) => void;
 }
 
-export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
+export function RankingView({ initialTab = "medalhas", onTabChange }: RankingViewProps) {
   const auth = usePlayerAuth();
   const defaultPlayerCategory = resolveDefaultRankingCategory(auth.profile);
   const myAgeStageId: AgeStageId = auth.profile
-    ? stageForPlayer(auth.profile.school, auth.profile.birthdate, new Date(), auth.profile.ageStage).id
+    ? stageForProfile(auth.profile).id
     : "etapa_1";
 
   const [tab, setTab] = useState<RankingTabKind>(initialTab);
@@ -174,14 +175,28 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
   const [tournamentTick, setTournamentTick] = useState(0);
 
   const cfg = auth.adminConfig;
+  const visibleGameIds = useMemo(
+    () =>
+      ALL_GAME_IDS.filter(
+        (id) => cfg.enabledGames?.[id] !== false && (auth.isAdmin || !cfg.adminOnlyGames?.[id]),
+      ),
+    [cfg.enabledGames, cfg.adminOnlyGames, auth.isAdmin],
+  );
 
-  // Garante que selectedGame nunca fique preso em um jogo desabilitado (ex.: "logica")
+  // Garante que selectedGame nunca fique preso em um jogo desabilitado ou exclusivo do ADM
   useEffect(() => {
-    const enabledIds = ALL_GAME_IDS.filter((id) => cfg.enabledGames?.[id] !== false);
-    if (enabledIds.length > 0 && !enabledIds.includes(selectedGame)) {
-      setSelectedGame(enabledIds[0]);
+    if (visibleGameIds.length > 0 && !visibleGameIds.includes(selectedGame)) {
+      setSelectedGame(visibleGameIds[0]);
     }
-  }, [cfg.enabledGames, selectedGame]);
+  }, [visibleGameIds, selectedGame]);
+
+  const handleTabChange = useCallback(
+    (nextTab: RankingTabKind) => {
+      setTab(nextTab);
+      onTabChange?.(nextTab);
+    },
+    [onTabChange],
+  );
 
   // Sincroniza tab quando a URL muda (ex.: ?tab=torneio)
   useEffect(() => {
@@ -194,9 +209,7 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
     leaderboardSessionCache.clear();
     if (auth.profile) {
       setSelectedStage(resolveDefaultRankingCategory(auth.profile));
-      setTournamentStage(
-        stageForPlayer(auth.profile.school, auth.profile.birthdate, new Date(), auth.profile.ageStage).id,
-      );
+      setTournamentStage(stageForProfile(auth.profile).id);
     }
   }, [auth.profile?.id]);
 
@@ -215,7 +228,11 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
   useEffect(() => {
     setPlayerCurrentActivity({ type: "ranking" });
     return () => {
-      if (typeof window !== "undefined" && !window.location.pathname.includes("ranking")) {
+      if (
+        typeof window !== "undefined" &&
+        !window.location.hash.includes("ranking") &&
+        !window.location.pathname.includes("ranking")
+      ) {
         setPlayerCurrentActivity({ type: "menu" });
       }
     };
@@ -247,6 +264,7 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
     let active = true;
     const isForced = pendingForceSyncRef.current;
     pendingForceSyncRef.current = false;
+    setCloudLimitMeta(null);
 
     if (tab === "torneio") {
       setLoading(false);
@@ -474,7 +492,7 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 rounded-2xl bg-secondary p-1.5 border">
           <button
             type="button"
-            onClick={() => setTab("medalhas")}
+            onClick={() => handleTabChange("medalhas")}
             className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs sm:text-sm font-black transition-all cursor-pointer ${
               tab === "medalhas"
                 ? "bg-primary text-primary-foreground shadow-md"
@@ -485,7 +503,7 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
           </button>
           <button
             type="button"
-            onClick={() => setTab("pontos")}
+            onClick={() => handleTabChange("pontos")}
             className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs sm:text-sm font-black transition-all cursor-pointer ${
               tab === "pontos"
                 ? "bg-amber-500 text-zinc-950 shadow-md font-black"
@@ -496,7 +514,7 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
           </button>
           <button
             type="button"
-            onClick={() => setTab("geral")}
+            onClick={() => handleTabChange("geral")}
             className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs sm:text-sm font-black transition-all cursor-pointer ${
               tab === "geral"
                 ? "bg-primary text-primary-foreground shadow-md"
@@ -507,7 +525,7 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
           </button>
           <button
             type="button"
-            onClick={() => setTab("jogos")}
+            onClick={() => handleTabChange("jogos")}
             className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs sm:text-sm font-black transition-all cursor-pointer ${
               tab === "jogos"
                 ? "bg-primary text-primary-foreground shadow-md"
@@ -518,7 +536,7 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
           </button>
           <button
             type="button"
-            onClick={() => setTab("escolas")}
+            onClick={() => handleTabChange("escolas")}
             className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs sm:text-sm font-black transition-all cursor-pointer ${
               tab === "escolas"
                 ? "bg-primary text-primary-foreground shadow-md"
@@ -529,7 +547,7 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
           </button>
           <button
             type="button"
-            onClick={() => setTab("torneio")}
+            onClick={() => handleTabChange("torneio")}
             className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs sm:text-sm font-black transition-all cursor-pointer ${
               tab === "torneio"
                 ? "bg-accent text-accent-foreground shadow-md"
@@ -669,7 +687,9 @@ export function RankingView({ initialTab = "medalhas" }: RankingViewProps) {
         {/* Sub-filtros de Jogos */}
         {tab === "jogos" && (
           <div className="flex flex-wrap gap-1.5">
-            {ALL_GAME_IDS.filter((id) => cfg.enabledGames[id] === true).map((id) => (
+            {visibleGameIds
+              .filter((id) => cfg.enabledGames[id] === true)
+              .map((id) => (
               <button
                 key={id}
                 type="button"

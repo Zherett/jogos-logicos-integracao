@@ -336,7 +336,20 @@ export function saveX1MatchHistory(entries: X1MatchLogEntry[]): void {
   }
 }
 
+function stampX1RoomFinishedTimestamps(room: X1Room, now = Date.now()): void {
+  const serverNow = getX1ServerNow(now);
+  room.finishedAt = room.finishedAt ?? now;
+  room.finishedAtServerMs = room.finishedAtServerMs ?? serverNow;
+  room.autoCloseAt = room.autoCloseAt ?? (room.finishedAt + X1_POST_MATCH_AUTOCLOSE_MS);
+  room.autoCloseAtServerMs =
+    room.autoCloseAtServerMs ?? (room.finishedAtServerMs + X1_POST_MATCH_AUTOCLOSE_MS);
+  if (room.code) {
+    clearLocalOppObservedForRoom(room.code);
+  }
+}
+
 export function recordX1MatchFinished(room: X1Room): void {
+  stampX1RoomFinishedTimestamps(room);
   if (!room.guest || !room.winnerId) return;
   const history = loadX1MatchHistory();
   const deterministicId = `x1_match_${room.code}_${room.createdAt}`;
@@ -678,7 +691,10 @@ export function generateDeterministicQuestionList(
         { q: "Polígono com 5 lados e 5 vértices", a: "Pentágono" },
         { q: "Polígono com 6 lados e 6 vértices", a: "Hexágono" },
         { q: "Figura plana perfeitamente redonda sem vértices", a: "Círculo" },
-        { q: "Quadrilátero com lados opostos paralelos e 4 lados iguais", a: "Losango" },
+        {
+          q: "Quadrilátero com 4 lados iguais e ângulos opostos agudos e obtusos (formato de diamante)",
+          a: "Losango",
+        },
       ];
       const allLabels = ["Triângulo", "Quadrado", "Pentágono", "Hexágono", "Círculo", "Losango"];
       const chosen = rand(catalog);
@@ -975,6 +991,7 @@ export function applyX1RobotBattleAnswer(args: {
     next.finishedAt = now;
     next.winnerId = me.playerId;
     next.blueShare = args.role === "host" ? 100 : 0;
+    stampX1RoomFinishedTimestamps(next, now);
   }
 
   return { room: next, isSuperHit, damageDealt };
@@ -1109,6 +1126,17 @@ function getRoomStatusRank(status: X1RoomStatus): number {
  * Garante imunidade contra diferenças de relógio (clock skew) entre celulares/computadores diferentes.
  */
 const localOppObservedAt = new Map<string, number>();
+
+function clearLocalOppObservedForRoom(code: string): void {
+  const clean = code.trim().toUpperCase();
+  if (!clean) return;
+  const prefix = `${clean}:`;
+  for (const key of Array.from(localOppObservedAt.keys())) {
+    if (key.startsWith(prefix)) {
+      localOppObservedAt.delete(key);
+    }
+  }
+}
 
 /* --------------------- Calibração de Relógio UTC (PlayFab GetTime) --------------------- */
 
@@ -1329,6 +1357,7 @@ function mergeRpgSides(
     base.finishedAtServerMs = simRoom.finishedAtServerMs ?? base.finishedAtServerMs ?? null;
     base.winnerId = simRoom.winnerId;
     if (base.status === "finished") {
+      stampX1RoomFinishedTimestamps(base, now);
       recordX1MatchFinished(base);
     }
   } else {
@@ -2020,11 +2049,12 @@ async function callPlayFabSharedGroup(
       break;
     }
     if (!res) return null;
-    const json = (await res.json()) as {
+    const json = (await res.json().catch(() => null)) as {
       data?: Record<string, unknown>;
       error?: string;
       errorCode?: number;
-    };
+    } | null;
+    if (!json || typeof json !== "object") return null;
 
     if ((!res.ok || json.error) && allowRetry) {
       const errName = String(json.error ?? "");
@@ -2729,6 +2759,7 @@ export function createX1Room(args: {
       ) &&
       oldRoom.status === "waiting"
     ) {
+      clearLocalOppObservedForRoom(oldCode);
       store.deletedRooms[oldCode] = now;
       delete store.rooms[oldCode];
       store.invites = store.invites.filter((inv) => inv.roomCode !== oldCode);
@@ -2741,6 +2772,7 @@ export function createX1Room(args: {
     ...Object.keys(store.deletedRooms),
   ];
   const code = generateRoomCode(existingAndDeleted);
+  clearLocalOppObservedForRoom(code);
   const seed = Math.floor(Math.random() * 1_000_000);
   const serverNow = getX1ServerNow(now);
   const matchInstanceId = `${code}_${now}_${Math.random().toString(36).slice(2, 10)}`;
@@ -3123,6 +3155,7 @@ export function startX1MatchAfterCountdown(code: string): X1Room | null {
       room.minadoState.turnStartedAt = room.startedAt ?? now;
     }
     room.revision = (room.revision ?? 1) + 1;
+    clearLocalOppObservedForRoom(clean);
     store.rooms[clean] = room;
     saveStore(store);
     void pushRoomToPlayFab(room);
@@ -3263,9 +3296,11 @@ export function updateX1PlayerProgress(args: {
   const clean = args.code.trim().toUpperCase();
   const store = loadStore();
   const room = store.rooms[clean];
-  if (!room) return null;
+  if (!room || room.status !== "playing") return room ?? null;
 
   const isHost = room.host.playerId === args.playerId;
+  const isGuest = room.guest?.playerId === args.playerId;
+  if (!isHost && !isGuest) return room;
   const side = isHost ? room.host : room.guest;
   if (!side) return room;
 
@@ -3289,10 +3324,11 @@ export function updateX1PlayerProgress(args: {
 
   if (room.guest) {
     room.blueShare = computeScoreRaceBlueShare(room.host.score, room.guest.score);
-    if (room.host.finished && room.guest.finished && room.status !== "finished") {
+    if (room.host.finished && room.guest.finished) {
       room.status = "finished";
       room.finishedAt = now;
       room.winnerId = resolveX1Winner(room);
+      stampX1RoomFinishedTimestamps(room, now);
       recordX1MatchFinished(room);
     }
   }
@@ -3314,11 +3350,16 @@ export function submitX1RobotClashAnswer(args: {
   const clean = args.code.trim().toUpperCase();
   const store = loadStore();
   const room = store.rooms[clean];
-  if (!room || !room.guest) {
+  if (!room || !room.guest || room.status !== "playing") {
     return { room: room ?? null, isSuperHit: false, damageDealt: 0 };
   }
 
-  const role: "host" | "guest" = room.host.playerId === args.playerId ? "host" : "guest";
+  const isHost = room.host.playerId === args.playerId;
+  const isGuest = room.guest.playerId === args.playerId;
+  if (!isHost && !isGuest) {
+    return { room, isSuperHit: false, damageDealt: 0 };
+  }
+  const role: "host" | "guest" = isHost ? "host" : "guest";
   const res = applyX1RobotBattleAnswer({
     room,
     role,
@@ -3496,6 +3537,7 @@ export function answerX1MinadoQuestion(
     room.status = "finished";
     room.finishedAt = now;
     room.winnerId = resolveX1Winner(room);
+    stampX1RoomFinishedTimestamps(room, now);
     recordX1MatchFinished(room);
   }
 
@@ -3521,12 +3563,23 @@ export function timeoutX1MinadoQuestion(
   const q = minado.activeQuestion;
   if (!q) return { room };
 
+  const now = Date.now();
+  const serverNow = getX1ServerNow(now);
+  if (typeof q.expiresAtServerMs === "number" && q.expiresAtServerMs > 0) {
+    if (serverNow < q.expiresAtServerMs - 500) {
+      return { room };
+    }
+  } else if (typeof q.expiresAt === "number" && q.expiresAt > 0) {
+    if (now < q.expiresAt - 500) {
+      return { room };
+    }
+  }
+
   const isHost = room.host.playerId === q.openedBy;
   const me = isHost ? room.host : room.guest;
   const opp = isHost ? room.guest : room.host;
   if (!me || !opp) return { room };
 
-  const now = Date.now();
   room.revision = (room.revision ?? 1) + 1;
   me.score = Math.max(0, me.score - 3);
   me.wrong += 1;
@@ -3549,6 +3602,7 @@ export function timeoutX1MinadoQuestion(
     room.status = "finished";
     room.finishedAt = now;
     room.winnerId = resolveX1Winner(room);
+    stampX1RoomFinishedTimestamps(room, now);
     recordX1MatchFinished(room);
   }
 
@@ -3619,8 +3673,8 @@ export function finishX1RoomByTimeout(code: string): X1Room | null {
     room.status = "finished";
     room.revision = (room.revision ?? 1) + 10;
     room.finishedAt = now;
-    room.finishedAtServerMs = getX1ServerNow(now);
     room.winnerId = resolveX1Winner(room);
+    stampX1RoomFinishedTimestamps(room, now);
     recordX1MatchFinished(room);
     store.rooms[clean] = room;
     saveStore(store);
@@ -3643,10 +3697,13 @@ export async function consolidateAndFinishX1ByTimeout(
   const clean = code.trim().toUpperCase();
   const initial = getX1Room(clean);
   if (!initial) return null;
-  if (initial.durationSec <= 0) return initial;
+  if (initial.durationSec <= 0 || initial.status !== "playing") return initial;
+  const isHost = initial.host.playerId === myPlayerId;
+  const isGuest = initial.guest?.playerId === myPlayerId;
+  if (!isHost && !isGuest) return initial;
 
   if (isPlayFabConfigured()) {
-    const myRole: "host" | "guest" = initial.host.playerId === myPlayerId ? "host" : "guest";
+    const myRole: "host" | "guest" = isHost ? "host" : "guest";
     await pushPlayerSideToPlayFab(initial, myRole, false);
     if (graceMs > 0) {
       await new Promise((r) => setTimeout(r, graceMs));
@@ -3659,6 +3716,7 @@ export async function consolidateAndFinishX1ByTimeout(
 
 export function closeX1Room(code: string) {
   const clean = code.trim().toUpperCase();
+  clearLocalOppObservedForRoom(clean);
   const store = loadStore();
   store.deletedRooms = store.deletedRooms ?? {};
   const prev = store.rooms[clean];
@@ -3667,10 +3725,7 @@ export function closeX1Room(code: string) {
   // Se a partida já foi concluída ("finished"), preserva o estado "finished" na nuvem (que expira sozinho em 60s via autoCloseAt)
   // para que o segundo jogador não perca a tela final de vitória/derrota se estiver 1s atrás na rede
   if (prev?.status === "finished") {
-    const now = Date.now();
-    prev.autoCloseAt = prev.autoCloseAt ?? now + X1_POST_MATCH_AUTOCLOSE_MS;
-    prev.autoCloseAtServerMs =
-      prev.autoCloseAtServerMs ?? getX1ServerNow(now) + X1_POST_MATCH_AUTOCLOSE_MS;
+    stampX1RoomFinishedTimestamps(prev);
     store.rooms[clean] = prev;
     saveStore(store);
     return;
@@ -3695,26 +3750,32 @@ export function forfeitX1Match(
   const store = loadStore();
   const room = store.rooms[clean];
   if (!room) return null;
+  if (room.status === "finished" || room.status === "cancelled") {
+    return room;
+  }
+
+  const isHost = room.host.playerId === forfeitingPlayerId;
+  const isGuest = room.guest?.playerId === forfeitingPlayerId;
+  if (!isHost && !isGuest) {
+    return room;
+  }
 
   // Determina o vencedor como o oponente
   let winnerId: string | null = null;
-  if (room.host.playerId === forfeitingPlayerId) {
+  if (isHost) {
     winnerId = room.guest?.playerId ?? null;
-  } else if (room.guest?.playerId === forfeitingPlayerId) {
+  } else if (isGuest) {
     winnerId = room.host.playerId;
   }
 
   if (winnerId) {
     const now = Date.now();
-    const serverNow = getX1ServerNow(now);
     room.winnerId = winnerId;
     room.forfeitByPlayerId = forfeitingPlayerId;
     room.status = "finished";
     room.revision = (room.revision ?? 1) + 20;
     room.finishedAt = now;
-    room.finishedAtServerMs = serverNow;
-    room.autoCloseAt = now + X1_POST_MATCH_AUTOCLOSE_MS;
-    room.autoCloseAtServerMs = serverNow + X1_POST_MATCH_AUTOCLOSE_MS;
+    stampX1RoomFinishedTimestamps(room, now);
     recordX1MatchFinished(room);
     store.rooms[clean] = room;
     saveStore(store);

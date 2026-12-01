@@ -26,6 +26,7 @@ export function useTeamSession(): TeamSession {
   const [current, setCurrentState] = useState(0);
   const currentRef = useRef(0);
   const orderRef = useRef<string[]>([]);
+  const orderModeRef = useRef<TeamConfig["order"] | null>(null);
 
   const setCurrent = useCallback((i: number) => {
     currentRef.current = i;
@@ -42,7 +43,7 @@ export function useTeamSession(): TeamSession {
       if (!s.length) return s;
       const next = [...s];
       const i = Math.min(creditedTeam, next.length - 1);
-      next[i] = (next[i] ?? 0) + delta;
+      next[i] = Math.max(0, (next[i] ?? 0) + delta);
       return next;
     });
   }, []);
@@ -56,6 +57,7 @@ export function useTeamSession(): TeamSession {
 
   const finish = useCallback(() => {
     orderRef.current = [];
+    orderModeRef.current = null;
     setOrder([]);
     setScores([]);
     setCurrent(0);
@@ -68,15 +70,22 @@ export function useTeamSession(): TeamSession {
         return;
       }
       const prev = orderRef.current;
-      const sameSession =
-        prev.length === config.teams.length && prev.every((t) => config.teams.includes(t));
-      if (sameSession) {
+      const sameMode = orderModeRef.current === config.order;
+      const sameLength = prev.length === config.teams.length;
+      const sameTeams =
+        sameMode &&
+        sameLength &&
+        (config.order === "manual"
+          ? prev.every((t, i) => t === config.teams[i])
+          : [...prev].sort().every((t, i) => t === [...config.teams].sort()[i]));
+      if (sameTeams) {
         setScores((s) => (s.length === config.teams.length ? s : config.teams.map(() => 0)));
         return;
       }
       const nextOrder =
         config.order === "aleatoria" ? shuffleTeams(config.teams) : [...config.teams];
       orderRef.current = nextOrder;
+      orderModeRef.current = config.order;
       setOrder(nextOrder);
       setScores(config.teams.map(() => 0));
       setCurrent(0);

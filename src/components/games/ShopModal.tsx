@@ -179,7 +179,7 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
   const packs = useMemo(
     () =>
       mergeWithDefaultCardPacks(auth.adminConfig.cardPacks).filter(
-        (p) => p.enabled && p.showInStore !== false,
+        (p) => p.enabled && p.showInStore !== false && Math.floor(Number(p.priceCoins) || 0) > 0,
       ),
     [auth.adminConfig.cardPacks],
   );
@@ -676,8 +676,9 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {featuredPacks.map((pack) => {
-                      const price = Math.max(1, Math.floor(Number(pack.priceCoins) || 40));
-                      const packReady = hasCardCatalog && Boolean(packHasCardsMap.get(pack.id));
+                      const price = Math.floor(Number(pack.priceCoins) || 0);
+                      const packReady =
+                        hasCardCatalog && Boolean(packHasCardsMap.get(pack.id)) && price > 0;
                       return (
                         <div
                           key={pack.id}
@@ -715,8 +716,9 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {packs.map((pack) => {
-                  const price = Math.max(1, Math.floor(Number(pack.priceCoins) || 40));
-                  const packReady = hasCardCatalog && Boolean(packHasCardsMap.get(pack.id));
+                  const price = Math.floor(Number(pack.priceCoins) || 0);
+                  const packReady =
+                    hasCardCatalog && Boolean(packHasCardsMap.get(pack.id)) && price > 0;
                   return (
                     <div
                       key={pack.id}

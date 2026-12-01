@@ -48,11 +48,11 @@ describe("Torneio Semanal Ranqueado (Nível 3+) e Regras da Arena X1 (Nível 5+,
     assert.equal(TOURNAMENT_DAILY_FREE_ENTRIES * TOURNAMENT_XP_PER_ENTRY, 100);
   });
 
-  it("verifica a janela de funcionamento da Arena X1 (aberta das 07:00 às 19:00 e fechada fora desse horário)", () => {
-    const morning = new Date("2026-10-31T08:30:00");
-    const afternoon = new Date("2026-10-31T18:59:00");
-    const night = new Date("2026-10-31T19:05:00");
-    const dawn = new Date("2026-10-31T06:30:00");
+  it("verifica a janela de funcionamento da Arena X1 (aberta das 07:00 às 19:00 Coari UTC-4 e fechada fora desse horário)", () => {
+    const morning = new Date("2026-10-31T08:30:00-04:00");
+    const afternoon = new Date("2026-10-31T18:59:00-04:00");
+    const night = new Date("2026-10-31T19:05:00-04:00");
+    const dawn = new Date("2026-10-31T06:30:00-04:00");
 
     assert.equal(isX1WindowOpen(morning, 7, 19, false), true);
     assert.equal(isX1WindowOpen(afternoon, 7, 19, false), true);

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import {
   CalendarClock,
   Sparkles,
@@ -52,14 +52,18 @@ import {
   type EventMedalRequirement,
   getAllAvailableMedals,
   AVAILABLE_MEDAL_ICONS,
-  RARITY_INFO,
+  getMedalRarityInfo,
   formatEventRequirementLabel,
 } from "@/lib/medals-catalog";
 import { MedalIcon } from "./MedalIcon";
 import { EventRewardsEditor } from "./EventRewardsEditor";
 import { type PlatformAdminConfig } from "@/lib/game-codes";
 import { type GameId, ALL_GAME_IDS, GAME_NAMES } from "@/lib/game-storage";
-import { isPlayFabConfigured, getPlayFabTitleId } from "@/lib/playfab";
+import {
+  isPlayFabConfigured,
+  getPlayFabTitleId,
+  getLastAdminCloudSyncError,
+} from "@/lib/playfab";
 import { usePlayerAuth } from "@/lib/player-auth";
 
 const EVENT_REQUIREMENT_OPTIONS: {
@@ -167,6 +171,8 @@ export function AdminEventsTab({
   // Estados locais exclusivos dos formulários de eventos
   const [isCreatingEvent, setIsCreatingEvent] = useState(false);
   const [editingSpecialEventId, setEditingSpecialEventId] = useState<string | null>(null);
+  const [savingEvent, setSavingEvent] = useState(false);
+  const savingEventRef = useRef(false);
   const [evTitle, setEvTitle] = useState("");
   const [evDesc, setEvDesc] = useState("");
   const [evScope, setEvScope] = useState<EventScope>("todos");
@@ -327,8 +333,29 @@ export function AdminEventsTab({
     setIsCreatingEvent(true);
   }
 
+  function resetEventForm(closeModal = true) {
+    if (closeModal) setIsCreatingEvent(false);
+    setEditingSpecialEventId(null);
+    setEvTitle("");
+    setEvDesc("");
+    setEvObjective("");
+    setEvRewardObjective(undefined);
+    setEvRewards([]);
+    setEvAttachedMedals([]);
+    setEvLinkedMedalId("");
+    setEvStartMode("now");
+    setEvScheduledStartInput(toDatetimeLocalString(new Date()));
+    setEvDurationMode("preset");
+    setEvDurationHours(24);
+    setEvCustomDays(4);
+    const d = new Date();
+    d.setDate(d.getDate() + 4);
+    setEvCustomEndInput(toDatetimeLocalString(d));
+  }
+
   async function handleCreateEvent(e: React.FormEvent) {
     e.preventDefault();
+    if (savingEventRef.current) return;
     if (!evTitle.trim()) {
       flashSaved("Informe o título do evento.");
       return;
@@ -341,6 +368,15 @@ export function AdminEventsTab({
       return;
     }
 
+    if (evDurationMode === "preset" && (!Number.isFinite(Number(evDurationHours)) || Number(evDurationHours) <= 0)) {
+      flashSaved("⚠️ A duração em horas deve ser maior que zero.");
+      return;
+    }
+    if (evDurationMode === "days" && (!Number.isFinite(Number(evCustomDays)) || Number(evCustomDays) <= 0)) {
+      flashSaved("⚠️ A duração em dias deve ser maior que zero.");
+      return;
+    }
+
     const startObj =
       evStartMode === "now"
         ? new Date()
@@ -350,9 +386,14 @@ export function AdminEventsTab({
     if (evDurationMode === "preset") {
       endObj = new Date(startObj.getTime() + Number(evDurationHours) * 3600 * 1000);
     } else if (evDurationMode === "days") {
-      endObj = new Date(startObj.getTime() + Math.max(1, Number(evCustomDays)) * 24 * 3600 * 1000);
+      endObj = new Date(startObj.getTime() + Number(evCustomDays) * 24 * 3600 * 1000);
     } else {
-      endObj = parseDatetimeLocal(evCustomEndInput) || new Date(startObj.getTime() + 24 * 3600 * 1000);
+      const parsedEnd = parseDatetimeLocal(evCustomEndInput);
+      if (!parsedEnd) {
+        flashSaved("⚠️ Informe uma data e horário de término válidos.");
+        return;
+      }
+      endObj = parsedEnd;
     }
 
     if (endObj.getTime() <= startObj.getTime()) {
@@ -372,101 +413,102 @@ export function AdminEventsTab({
       linkedIds.push(m.id);
     }
 
-    if (editingSpecialEventId) {
-      const nextLinkedId = linkedIds[0] ?? (evLinkedMedalId || null);
-      const nextLinkedIds = linkedIds.length > 0 ? linkedIds : nextLinkedId ? [nextLinkedId] : [];
-      const list = specialEvents.map((existing) => {
-        if (existing.id !== editingSpecialEventId) return existing;
-        return {
-          ...existing,
-          title: evTitle.trim(),
-          description: evDesc.trim(),
-          scope: evScope,
-          bonusType: (evHasDailyCap
-            ? "aumentar_limite_diario"
-            : evHasMultiplier
-              ? evMultiplier === 2
-                ? "dobro_xp"
-                : "xp_1_5x"
-              : "personalizado") as EventBonusType,
-          bonusValue: evHasDailyCap ? 1000 + Number(evDailyExtraXp) : undefined,
-          xpMultiplier: evHasMultiplier ? Number(evMultiplier) : undefined,
-          rankedMultiplier: evHasRankedMultiplier ? Number(evRankedMultiplier) : undefined,
-          pointsMultiplier: evHasPointsMultiplier ? Number(evPointsMultiplier) : undefined,
-          matchXpCap: evHasMatchCap ? Number(evMatchXpCap) : undefined,
-          dailyXpCap: evHasDailyCap ? 1000 + Number(evDailyExtraXp) : undefined,
-          startsAt: calculatedStartsAt,
-          endsAt: calculatedEndsAt,
-          linkedMedalId: nextLinkedId,
-          linkedMedalIds: nextLinkedIds,
-          objectiveDescription: evObjective?.trim() || null,
-          rewardObjective: evRewardObjective,
-          rewards: evRewards,
-        };
+    savingEventRef.current = true;
+    setSavingEvent(true);
+    try {
+      if (editingSpecialEventId) {
+        const nextLinkedId = linkedIds[0] ?? (evLinkedMedalId || null);
+        const nextLinkedIds = linkedIds.length > 0 ? linkedIds : nextLinkedId ? [nextLinkedId] : [];
+        const list = specialEvents.map((existing) => {
+          if (existing.id !== editingSpecialEventId) return existing;
+          return {
+            ...existing,
+            title: evTitle.trim(),
+            description: evDesc.trim(),
+            scope: evScope,
+            bonusType: (evHasDailyCap
+              ? "aumentar_limite_diario"
+              : evHasMultiplier
+                ? evMultiplier === 2
+                  ? "dobro_xp"
+                  : "xp_1_5x"
+                : "personalizado") as EventBonusType,
+            bonusValue: evHasDailyCap ? 1000 + Number(evDailyExtraXp) : undefined,
+            xpMultiplier: evHasMultiplier ? Number(evMultiplier) : undefined,
+            rankedMultiplier: evHasRankedMultiplier ? Number(evRankedMultiplier) : undefined,
+            pointsMultiplier: evHasPointsMultiplier ? Number(evPointsMultiplier) : undefined,
+            matchXpCap: evHasMatchCap ? Number(evMatchXpCap) : undefined,
+            dailyXpCap: evHasDailyCap ? 1000 + Number(evDailyExtraXp) : undefined,
+            startsAt: calculatedStartsAt,
+            endsAt: calculatedEndsAt,
+            linkedMedalId: nextLinkedId,
+            linkedMedalIds: nextLinkedIds,
+            objectiveDescription: evObjective?.trim() || null,
+            rewardObjective: evRewardObjective,
+            rewards: evRewards,
+          };
+        });
+        setSpecialEvents(list);
+        saveSpecialEvents(list);
+        resetEventForm(true);
+        const nextCfg = { ...draft, specialEvents: list, customMedals: newCustoms };
+        setDraft(nextCfg);
+        await auth.updateAdminConfig(nextCfg, { domain: "events" });
+        const syncErr = getLastAdminCloudSyncError();
+        flashSaved(
+          syncErr
+            ? `⚠️ Evento atualizado localmente, mas houve falha na nuvem: ${syncErr}`
+            : "✅ Evento especial atualizado com sucesso!",
+        );
+        onConfigSaved?.();
+        return;
+      }
+
+      createSpecialEvent({
+        title: evTitle,
+        description: evDesc,
+        scope: evScope,
+        bonusType: evHasDailyCap
+          ? "aumentar_limite_diario"
+          : evHasMultiplier
+            ? evMultiplier === 2
+              ? "dobro_xp"
+              : "xp_1_5x"
+            : "personalizado",
+        bonusValue: evHasDailyCap ? 1000 + Number(evDailyExtraXp) : undefined,
+        xpMultiplier: evHasMultiplier ? Number(evMultiplier) : undefined,
+        rankedMultiplier: evHasRankedMultiplier ? Number(evRankedMultiplier) : undefined,
+        pointsMultiplier: evHasPointsMultiplier ? Number(evPointsMultiplier) : undefined,
+        matchXpCap: evHasMatchCap ? Number(evMatchXpCap) : undefined,
+        dailyXpCap: evHasDailyCap ? 1000 + Number(evDailyExtraXp) : undefined,
+        durationHours: Number(evDurationHours),
+        startsAt: calculatedStartsAt,
+        endsAt: calculatedEndsAt,
+        linkedMedalId: linkedIds[0] ?? (evLinkedMedalId || null),
+        linkedMedalIds: linkedIds,
+        objectiveDescription: evObjective || null,
+        rewardObjective: evRewardObjective,
+        rewards: evRewards,
       });
-      setSpecialEvents(list);
-      saveSpecialEvents(list);
-      setIsCreatingEvent(false);
-      setEditingSpecialEventId(null);
-      setEvTitle("");
-      setEvDesc("");
-      setEvObjective("");
-      setEvRewardObjective(undefined);
-      setEvRewards([]);
-      setEvAttachedMedals([]);
-      const nextCfg = { ...draft, specialEvents: list, customMedals: newCustoms };
+      const updated = loadSpecialEvents();
+      setSpecialEvents(updated);
+      resetEventForm(true);
+      const nextCfg = { ...draft, specialEvents: updated, customMedals: newCustoms };
       setDraft(nextCfg);
       await auth.updateAdminConfig(nextCfg, { domain: "events" });
-      flashSaved("✅ Evento especial atualizado com sucesso!");
+      const syncErr = getLastAdminCloudSyncError();
+      flashSaved(
+        syncErr
+          ? `⚠️ Evento salvo localmente, mas houve falha na nuvem: ${syncErr}`
+          : isPlayFabConfigured()
+            ? "✅ Evento especial salvo no Banco de Dados (PlayFab) e ativado!"
+            : "💾 Evento especial salvo localmente neste navegador!",
+      );
       onConfigSaved?.();
-      return;
+    } finally {
+      savingEventRef.current = false;
+      setSavingEvent(false);
     }
-
-    createSpecialEvent({
-      title: evTitle,
-      description: evDesc,
-      scope: evScope,
-      bonusType: evHasDailyCap
-        ? "aumentar_limite_diario"
-        : evHasMultiplier
-          ? evMultiplier === 2
-            ? "dobro_xp"
-            : "xp_1_5x"
-          : "personalizado",
-      bonusValue: evHasDailyCap ? 1000 + Number(evDailyExtraXp) : undefined,
-      xpMultiplier: evHasMultiplier ? Number(evMultiplier) : undefined,
-      rankedMultiplier: evHasRankedMultiplier ? Number(evRankedMultiplier) : undefined,
-      pointsMultiplier: evHasPointsMultiplier ? Number(evPointsMultiplier) : undefined,
-      matchXpCap: evHasMatchCap ? Number(evMatchXpCap) : undefined,
-      dailyXpCap: evHasDailyCap ? 1000 + Number(evDailyExtraXp) : undefined,
-      durationHours: Number(evDurationHours),
-      startsAt: calculatedStartsAt,
-      endsAt: calculatedEndsAt,
-      linkedMedalId: linkedIds[0] ?? (evLinkedMedalId || null),
-      linkedMedalIds: linkedIds,
-      objectiveDescription: evObjective || null,
-      rewardObjective: evRewardObjective,
-      rewards: evRewards,
-    });
-    const updated = loadSpecialEvents();
-    setSpecialEvents(updated);
-    setIsCreatingEvent(false);
-    setEditingSpecialEventId(null);
-    setEvTitle("");
-    setEvDesc("");
-    setEvObjective("");
-    setEvRewardObjective(undefined);
-    setEvRewards([]);
-    setEvAttachedMedals([]);
-    const nextCfg = { ...draft, specialEvents: updated, customMedals: newCustoms };
-    setDraft(nextCfg);
-    await auth.updateAdminConfig(nextCfg, { domain: "events" });
-    flashSaved(
-      isPlayFabConfigured()
-        ? "✅ Evento especial salvo no Banco de Dados (PlayFab) e ativado!"
-        : "💾 Evento especial salvo localmente neste navegador!"
-    );
-    onConfigSaved?.();
   }
 
   async function handleToggleEventActive(id: string) {
@@ -781,22 +823,9 @@ export function AdminEventsTab({
                         type="button"
                         onClick={() => {
                           if (isCreatingEvent) {
-                            setIsCreatingEvent(false);
-                            setEditingSpecialEventId(null);
+                            resetEventForm(true);
                           } else {
-                            setEditingSpecialEventId(null);
-                            setEvTitle("");
-                            setEvDesc("");
-                            setEvObjective("");
-                            setEvAttachedMedals([]);
-                            setEvStartMode("now");
-                            setEvScheduledStartInput(toDatetimeLocalString(new Date()));
-                            setEvDurationMode("preset");
-                            setEvDurationHours(24);
-                            setEvCustomDays(4);
-                            const d = new Date();
-                            d.setDate(d.getDate() + 4);
-                            setEvCustomEndInput(toDatetimeLocalString(d));
+                            resetEventForm(false);
                             setIsCreatingEvent(true);
                           }
                         }}
@@ -1269,7 +1298,7 @@ export function AdminEventsTab({
                           {evAttachedMedals.length > 0 ? (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               {evAttachedMedals.map((m, idx) => {
-                                const rarity = RARITY_INFO[m.rarity];
+                                const rarity = getMedalRarityInfo(m.rarity);
                                 return (
                                   <div
                                     key={m.id || idx}
@@ -1535,7 +1564,7 @@ export function AdminEventsTab({
                                       <Label className="text-[11px] font-bold">Selecione uma Medalha Existente</Label>
                                       <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
                                         {availableExistingEventMedals.map((m) => {
-                                          const rarity = RARITY_INFO[m.rarity];
+                                          const rarity = getMedalRarityInfo(m.rarity);
                                           const isAlreadyAttached = evAttachedMedals.some((a) => a.id === m.id);
                                           return (
                                             <div
@@ -1607,16 +1636,24 @@ export function AdminEventsTab({
                             type="button"
                             variant="outline"
                             size="sm"
-                            onClick={() => {
-                              setIsCreatingEvent(false);
-                              setEditingSpecialEventId(null);
-                            }}
+                            disabled={savingEvent}
+                            onClick={() => resetEventForm(true)}
                             className="rounded-xl text-xs"
                           >
                             Cancelar
                           </Button>
-                          <Button type="submit" size="sm" className="rounded-xl font-bold text-xs bg-primary">
-                            <Sparkles className="mr-1.5 h-3.5 w-3.5" /> {editingSpecialEventId ? "Salvar Alterações" : "Criar e Ativar Evento"}
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={savingEvent}
+                            className="rounded-xl font-bold text-xs bg-primary"
+                          >
+                            <Sparkles className="mr-1.5 h-3.5 w-3.5" />{" "}
+                            {savingEvent
+                              ? "Salvando..."
+                              : editingSpecialEventId
+                                ? "Salvar Alterações"
+                                : "Criar e Ativar Evento"}
                           </Button>
                         </div>
                       </form>
@@ -2087,7 +2124,7 @@ export function AdminEventsTab({
                           {recAttachedMedals.length > 0 ? (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               {recAttachedMedals.map((m, idx) => {
-                                const rarity = RARITY_INFO[m.rarity];
+                                const rarity = getMedalRarityInfo(m.rarity);
                                 return (
                                   <div
                                     key={m.id || idx}
@@ -2353,7 +2390,7 @@ export function AdminEventsTab({
                                       <Label className="text-[11px] font-bold">Selecione uma Medalha Existente</Label>
                                       <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
                                         {availableExistingEventMedals.map((m) => {
-                                          const rarity = RARITY_INFO[m.rarity];
+                                          const rarity = getMedalRarityInfo(m.rarity);
                                           const isAlreadyAttached = recAttachedMedals.some((a) => a.id === m.id);
                                           return (
                                             <div

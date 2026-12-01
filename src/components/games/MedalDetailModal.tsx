@@ -7,7 +7,7 @@ import {
 } from "@/components/ui/dialog";
 import { MedalIcon } from "./MedalIcon";
 import {
-  RARITY_INFO,
+  getMedalRarityInfo,
   MEDAL_XP_REWARDS,
   type MedalDefinition,
   type PlayerUnlockedMedal,
@@ -40,7 +40,7 @@ export function MedalDetailModal({
   const isUnlocked = Boolean(unlockedInfo);
   const isSecretLocked = Boolean(medal.isSecret && !isUnlocked);
   const isSecretRevealed = Boolean(medal.isSecret && isUnlocked);
-  const rarity = RARITY_INFO[medal.rarity];
+  const rarity = getMedalRarityInfo(medal.rarity);
   const stackCount = unlockedInfo?.count ?? 1;
   const showStackBadge = isUnlocked && (medal.isStackable || stackCount > 1);
 

@@ -618,7 +618,7 @@ export function resolvePackCardPool(
   return allCards.filter((c) => !c.excludeFromRarityPacks);
 }
 
-function pickRarityWithFallback(
+export function pickRarityWithFallback(
   probs: PackProbabilities,
   availableByRarity: Map<CardRarity, CardDefinition[]>,
   rng: () => number,
@@ -633,7 +633,8 @@ function pickRarityWithFallback(
 
   let chosen: CardRarity | null = null;
   if (totalWeight > 0 && positiveRarities.length > 0) {
-    const safeRng = Number.isFinite(rng()) ? Math.min(Math.max(0, rng()), 1 - 1e-12) : 0;
+    const rawRoll = rng();
+    const safeRng = Number.isFinite(rawRoll) ? Math.min(Math.max(0, rawRoll), 1 - 1e-12) : 0;
     const roll = safeRng * totalWeight;
     let cumulative = 0;
     chosen = positiveRarities[positiveRarities.length - 1];
@@ -697,21 +698,26 @@ function pickCardVariantByFoilChance(
     else group.normal.push(c);
   }
 
+  const safeUnitRng = (): number => {
+    const raw = rng();
+    return Number.isFinite(raw) ? Math.min(Math.max(0, raw), 1 - 1e-12) : 0;
+  };
+
   const groups = Array.from(groupsMap.values());
-  const chosenGroup = groups[Math.floor(rng() * groups.length) % groups.length];
+  const chosenGroup = groups[Math.floor(safeUnitRng() * groups.length) % groups.length];
   if (!chosenGroup) return null;
 
   if (chosenGroup.normal.length > 0 && chosenGroup.foil.length > 0) {
     const rawFoil = Number(foilChancePercent);
     const safeFoil = Number.isFinite(rawFoil) ? rawFoil : DEFAULT_CARD_FOIL_CHANCE_PERCENT;
     const clampedFoil = Math.max(0, Math.min(100, safeFoil));
-    const rollFoil = rng() * 100 < clampedFoil;
+    const rollFoil = safeUnitRng() * 100 < clampedFoil;
     const pool = rollFoil ? chosenGroup.foil : chosenGroup.normal;
-    return pool[Math.floor(rng() * pool.length) % pool.length];
+    return pool[Math.floor(safeUnitRng() * pool.length) % pool.length];
   }
 
   const fallbackPool = chosenGroup.foil.length > 0 ? chosenGroup.foil : chosenGroup.normal;
-  return fallbackPool[Math.floor(rng() * fallbackPool.length) % fallbackPool.length] ?? null;
+  return fallbackPool[Math.floor(safeUnitRng() * fallbackPool.length) % fallbackPool.length] ?? null;
 }
 
 export function openCardPack(

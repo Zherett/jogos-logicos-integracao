@@ -250,11 +250,13 @@ export function MinefieldGame({ onExit, onStatsChange, isRanked }: Props) {
       // Se foi uma questão recém-respondida e fechada, aguarda 1.2s para contemplar o tabuleiro completo.
       const delay = toast ? 2200 : 1200;
       const timer = window.setTimeout(() => {
+        clearTimer();
+        clearTimeouts();
         setFinished(true);
       }, delay);
       return () => window.clearTimeout(timer);
     }
-  }, [allDone, finished, toast]);
+  }, [allDone, finished, toast, clearTimeouts]);
 
   function replayWithCountdown() {
     clearTimer();
@@ -272,7 +274,10 @@ export function MinefieldGame({ onExit, onStatsChange, isRanked }: Props) {
     setPhase("setup");
   }
 
-  const sessionEnd = useSessionEnd(team, backToSetup);
+  const sessionEnd = useSessionEnd(team, backToSetup, () => {
+    clearTimer();
+    clearTimeouts();
+  });
 
   const remainingCards = useMemo(() => board.length - revealed.size, [board, revealed]);
   const activeTeam = team.activeSession ? team.order[team.current] : undefined;

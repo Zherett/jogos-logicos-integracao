@@ -192,6 +192,7 @@ export const NoticeBoard: React.FC<NoticeBoardProps> = ({
         onMouseLeave={() => setIsPaused(false)}
         onTouchStart={() => setIsPaused(true)}
         onTouchEnd={() => setIsPaused(false)}
+        onTouchCancel={() => setIsPaused(false)}
       >
         {/* Fundo com brilho suave e sutil */}
         <div className="pointer-events-none absolute -right-12 -top-12 h-44 w-44 rounded-full bg-primary/10" />

@@ -28,16 +28,17 @@ describe("Gestão de Ciclos de Temporada (season-cycle)", () => {
     assert.deepEqual(SEASON_DURATION_PRESETS, [7, 14, 30]);
   });
 
-  it("calcula datas de início e término com encerramento às 23:59:59", () => {
-    const baseDate = new Date("2026-11-01T00:00:00");
+  it("calcula datas de início e término com encerramento às 23:59:59 em Coari (UTC-4)", () => {
+    const baseDate = new Date("2026-11-01T00:00:00-04:00");
     const { start, end } = computeSeasonDates(baseDate, 14);
 
     assert.equal(start.getTime(), baseDate.getTime());
-    assert.equal(end.getHours(), 23);
-    assert.equal(end.getMinutes(), 59);
-    assert.equal(end.getSeconds(), 59);
+    const coariEnd = getCoariTimeParts(end.getTime());
+    assert.equal(coariEnd.hour, 23);
+    assert.equal(coariEnd.minute, 59);
+    assert.equal(coariEnd.second, 59);
     // De 01/11 até 14/11 são exatamente 14 dias (01, 02 ... 14)
-    assert.equal(end.getDate(), 14);
+    assert.equal(coariEnd.day, 14);
   });
 
   it("estende o prazo da temporada mantendo 23:59:59 e empurrando a data final", () => {

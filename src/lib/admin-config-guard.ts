@@ -130,14 +130,12 @@ const DOMAIN_FIELDS: Record<Exclude<AdminConfigWriteDomain, "all">, readonly (ke
     "cardFoilChancePercent",
     "cardPacks",
   ],
-  packs: ["cardPacks"],
+  packs: ["cardPacks", "foilDuplicatesSeededV2"],
   chests: ["chestsCatalog"],
   cosmetics: [
     "avatarsCatalog",
     "aurasCatalog",
     "cardPacks",
-    "coinRewardsConfig",
-    "rolloutFlags",
   ],
   inbox: [
     "inboxMessages",
@@ -187,7 +185,6 @@ const DOMAIN_FIELDS: Record<Exclude<AdminConfigWriteDomain, "all">, readonly (ke
     "rankedSeasonEndAt",
     "rankedSeasonDurationDays",
     "rankedSeasonCycleMode",
-    "inboxMessages",
   ],
 };
 

@@ -19,15 +19,17 @@ import {
 } from "./cosmetics-catalog.ts";
 import { getAllAvailableMedals, getEnabledGameIdsSet, type PlayerUnlockedMedal } from "./medals-catalog.ts";
 import {
-  stageForPlayer,
+  stageForProfile,
   accumulateTournamentMedal,
   calculatePlayerLevel,
   nickSlug,
   syncLevelStageProgress,
+  type AgeStageId,
   type TournamentMedal,
 } from "./player-profile.ts";
 import { ALL_GAME_IDS, GAME_NAMES, type GameId } from "./game-storage.ts";
 import { recordScoreLedgerEntry } from "./score-history-ledger.ts";
+import { loadAdminConfig } from "./game-codes.ts";
 
 export type PendingScoreLedgerInput = Parameters<typeof recordScoreLedgerEntry>[0];
 
@@ -978,11 +980,13 @@ export function isMessageEligibleForPlayer(
     // Filtro por etapa
     if (filter.stage && filter.stage !== "TODAS") {
       try {
-        const st = stageForPlayer(
-          player.school,
-          player.birthdate,
-          new Date(),
-          (player as any).ageStage,
+        const st = stageForProfile(
+          player as {
+            school?: string | null;
+            birthdate?: string | null;
+            ageStage?: AgeStageId | null;
+            grade?: string | null;
+          },
         );
         if (st.id !== filter.stage && st.shortLabel !== filter.stage) {
           return false;
@@ -1557,7 +1561,11 @@ function grantInboxCosmeticWithCompensation(args: {
   profile.unlockedAvatars = grant.profile.unlockedAvatars;
   profile.unlockedAuras = grant.profile.unlockedAuras;
   if (grant.alreadyOwned) {
-    const defs = kind === "aura" ? mergeWithDefaultAuras() : mergeWithDefaultAvatars();
+    const adminCfg = loadAdminConfig();
+    const defs =
+      kind === "aura"
+        ? mergeWithDefaultAuras(adminCfg.aurasCatalog)
+        : mergeWithDefaultAvatars(adminCfg.avatarsCatalog);
     const def = defs.find((d) => d.id === cosmeticId);
     const compCoins = calculateDuplicateCosmeticCompensation(def?.priceCoins);
     if (compCoins > 0) {

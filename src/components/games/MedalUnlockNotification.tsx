@@ -3,7 +3,7 @@ import { Sparkles, Trophy, X } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { MedalIcon } from "./MedalIcon";
-import { RARITY_INFO, MEDAL_XP_REWARDS, type MedalDefinition } from "@/lib/medals-catalog";
+import { getMedalRarityInfo, MEDAL_XP_REWARDS, type MedalDefinition } from "@/lib/medals-catalog";
 import { playSound } from "@/lib/sound";
 
 export function MedalUnlockNotification() {
@@ -33,7 +33,7 @@ export function MedalUnlockNotification() {
 
   if (!current) return null;
 
-  const rarity = RARITY_INFO[current.rarity];
+  const rarity = getMedalRarityInfo(current.rarity);
 
   return (
     <Dialog open={Boolean(current)} onOpenChange={() => setCurrent(null)}>

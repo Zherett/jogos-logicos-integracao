@@ -30,7 +30,7 @@ function readCachedAdminLevelConfig(): { maxAvailableGames: number; levelCoinSte
   const fallback = { maxAvailableGames: ALL_GAME_IDS.length, levelCoinStep: 10 };
   if (typeof window === "undefined") return fallback;
   try {
-    for (const key of ["desafios-logica-admin-config-remote-v1", "desafios-logica-admin-config-v1"]) {
+    for (const key of ["desafios-remote-admin-config-v1", "desafios-logica-admin-config-v1"]) {
       const raw = window.localStorage.getItem(key);
       if (!raw) continue;
       const cfg = JSON.parse(raw);
@@ -1079,8 +1079,8 @@ export async function syncPromoCodesToPlayFab(): Promise<boolean> {
 
     await ensurePromoCodesSharedGroup(ticket);
 
-    // Read-merge antes de gravar: preserva códigos criados em outros aparelhos e impede wipe acidental
-    let finalList = localList;
+    // Read-merge antes de gravar: preserva códigos criados em outros aparelhos (e pendentes locais) e impede wipe acidental
+    let finalList: PromoCodeItem[] = rawLocalList;
     const remoteRes = await callPlayFabClient<{
       Data?: {
         promo_codes_catalog?: { Value?: string };
@@ -1113,7 +1113,7 @@ export async function syncPromoCodesToPlayFab(): Promise<boolean> {
         try {
           const remCat = JSON.parse(remCatRaw);
           if (Array.isArray(remCat) && remCat.length > 0) {
-            finalList = mergePromoCatalogs(remCat as PromoCodeItem[], localList, deletedSet);
+            finalList = mergePromoCatalogs(remCat as PromoCodeItem[], rawLocalList, deletedSet);
             saveLocalPromoCodes(finalList);
           }
         } catch {
@@ -1122,7 +1122,8 @@ export async function syncPromoCodesToPlayFab(): Promise<boolean> {
       }
     }
 
-    const sanitizedList = sanitizePromoCatalogForPublicSharedGroup(finalList);
+    const cleanedFinalList = finalList.map(({ pendingCloudSync: _pending, ...rest }) => rest);
+    const sanitizedList = sanitizePromoCatalogForPublicSharedGroup(cleanedFinalList);
     const payload = JSON.stringify(sanitizedList);
     const deletedPayload = JSON.stringify(Array.from(deletedSet));
 
@@ -1142,8 +1143,8 @@ export async function syncPromoCodesToPlayFab(): Promise<boolean> {
       console.warn("[PromoCodes] Erro do PlayFab ao sincronizar códigos:", res.error);
       return false;
     }
-    if (rawLocalList.some((item) => item.pendingCloudSync)) {
-      saveLocalPromoCodes(localList);
+    if (finalList.some((item) => item.pendingCloudSync)) {
+      saveLocalPromoCodes(cleanedFinalList);
     }
     return true;
   } catch (err) {

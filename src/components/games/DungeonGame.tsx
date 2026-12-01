@@ -94,6 +94,8 @@ export function DungeonGame({ onExit }: DungeonGameProps) {
     text: string;
   } | null>(null);
   const mutatingRef = useRef(false);
+  const persistQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+  const pendingPersistCountRef = useRef(0);
   const [isMutating, setIsMutating] = useState(false);
   const [rankingSyncTick, setRankingSyncTick] = useState(0);
 
@@ -233,125 +235,134 @@ export function DungeonGame({ onExit }: DungeonGameProps) {
       onXpSettled?: (grantedXp: number, wasCapped: boolean) => void;
     },
   ): Promise<boolean> {
-    if (mutatingRef.current) return false;
+    pendingPersistCountRef.current += 1;
     mutatingRef.current = true;
     setIsMutating(true);
-    try {
-      const serverNow = getAuthoritativeNow();
-      const stampedState: PlayerDungeonState = {
-        ...nextState,
-        updatedAtServerMs: serverNow.getTime(),
-      };
-      if (!profile) {
-        setGuestDungeonState(stampedState);
-        if (extraRewards?.cardsAdd) {
-          setGuestCardsMap((prev) => ({ ...prev, ...extraRewards.cardsAdd }));
-        }
-        extraRewards?.onXpSettled?.(extraRewards?.xp ?? 0, false);
-        return true;
-      }
+    const task = persistQueueRef.current
+      .catch(() => false)
+      .then(async () => {
+        try {
+          const serverNow = getAuthoritativeNow();
+          const stampedState: PlayerDungeonState = {
+            ...nextState,
+            updatedAtServerMs: serverNow.getTime(),
+          };
+          if (!profile) {
+            setGuestDungeonState(stampedState);
+            if (extraRewards?.cardsAdd) {
+              setGuestCardsMap((prev) => ({ ...prev, ...extraRewards.cardsAdd }));
+            }
+            extraRewards?.onXpSettled?.(extraRewards?.xp ?? 0, false);
+            return true;
+          }
 
-      let grantedXpOut = 0;
-      let wasCappedOut = false;
+          let grantedXpOut = 0;
+          let wasCappedOut = false;
 
-      await auth.updateDungeonProfile((p) => {
-        const nextProfile = {
-          ...p,
-          dungeonState: stampedState,
-        };
+          await auth.updateDungeonProfile((p) => {
+            const nextProfile = {
+              ...p,
+              dungeonState: stampedState,
+            };
 
-        if (extraRewards?.coins && extraRewards.coins > 0) {
-          awardCoins(nextProfile, extraRewards.coins, "Recompensa da Masmorra", "partida");
-        }
+            if (extraRewards?.coins && extraRewards.coins > 0) {
+              awardCoins(nextProfile, extraRewards.coins, "Recompensa da Masmorra", "partida");
+            }
 
-        if (extraRewards?.xp && extraRewards.xp > 0) {
-          const todayKey = getLocalDateKey(serverNow);
-          const capRes = applyDailyXpCap({
-            rawEarnedXp: extraRewards.xp,
-            currentDailyXp: nextProfile.dailyXp,
-            lastDateKey: nextProfile.dailyXpDate,
-            todayKey,
-            dailyCap: auth.adminConfig.dailyXpCap ?? DEFAULT_DAILY_XP_CAP,
-          });
-          grantedXpOut = capRes.grantedXp;
-          wasCappedOut = capRes.wasCapped;
-          nextProfile.dailyXp = capRes.newDailyXp;
-          nextProfile.dailyXpDate = capRes.dateKey;
-
-          if (capRes.grantedXp > 0) {
-            const prevLevel = nextProfile.level ?? 1;
-            const nextXp = (nextProfile.xp ?? 0) + capRes.grantedXp;
-            nextProfile.xp = nextXp;
-            nextProfile.seasonXp = (nextProfile.seasonXp ?? 0) + capRes.grantedXp;
-            try {
-              recordScoreLedgerEntry({
-                playerId: nextProfile.id || nextProfile.nick,
-                playerNick: nextProfile.nick || "Jogador",
-                type: "xp",
-                source: "partida",
-                amount: capRes.grantedXp,
-                balanceAfter: nextXp,
-                reason: "XP da Masmorra Lógica",
-                metadata: { gameId: "masmorra", mode: "dungeon" },
+            if (extraRewards?.xp && extraRewards.xp > 0) {
+              const todayKey = getLocalDateKey(serverNow);
+              const capRes = applyDailyXpCap({
+                rawEarnedXp: extraRewards.xp,
+                currentDailyXp: nextProfile.dailyXp,
+                lastDateKey: nextProfile.dailyXpDate,
+                todayKey,
+                dailyCap: auth.adminConfig.dailyXpCap ?? DEFAULT_DAILY_XP_CAP,
               });
-            } catch {
-              /* ignore ledger error */
+              grantedXpOut = capRes.grantedXp;
+              wasCappedOut = capRes.wasCapped;
+              nextProfile.dailyXp = capRes.newDailyXp;
+              nextProfile.dailyXpDate = capRes.dateKey;
+
+              if (capRes.grantedXp > 0) {
+                const prevLevel = nextProfile.level ?? 1;
+                const nextXp = (nextProfile.xp ?? 0) + capRes.grantedXp;
+                nextProfile.xp = nextXp;
+                nextProfile.seasonXp = (nextProfile.seasonXp ?? 0) + capRes.grantedXp;
+                try {
+                  recordScoreLedgerEntry({
+                    playerId: nextProfile.id || nextProfile.nick,
+                    playerNick: nextProfile.nick || "Jogador",
+                    type: "xp",
+                    source: "partida",
+                    amount: capRes.grantedXp,
+                    balanceAfter: nextXp,
+                    reason: "XP da Masmorra Lógica",
+                    metadata: { gameId: "masmorra", mode: "dungeon" },
+                  });
+                } catch {
+                  /* ignore ledger error */
+                }
+                const synced = syncLevelStageProgress({
+                  xp: nextXp,
+                  lifetimeMatches: nextProfile.matchesPlayed ?? 0,
+                  lifetimeWins: nextProfile.wins ?? 0,
+                  lifetimeDistinctGames: nextProfile.distinctGamesPlayed ?? 0,
+                  currentLevel: prevLevel,
+                  existingStage: nextProfile.levelStageProgress,
+                  maxAvailableGames: ALL_GAME_IDS.length,
+                });
+                nextProfile.level = synced.level;
+                nextProfile.levelStageProgress = synced.stageProgress;
+                if (synced.level > prevLevel) {
+                  const seeded = new Set<number>(nextProfile.achievedLevelsPoints ?? []);
+                  for (let lv = 2; lv <= prevLevel; lv++) seeded.add(lv);
+                  nextProfile.achievedLevelsPoints = Array.from(seeded);
+                  checkLevelPromotionPoints(
+                    synced.level,
+                    nextProfile,
+                    1,
+                    auth.adminConfig.coinRewardsConfig?.levelCoinStep ?? 10,
+                  );
+                  ensureLevel5InitialLetterUnlock(nextProfile);
+                }
+              }
             }
-            const synced = syncLevelStageProgress({
-              xp: nextXp,
-              lifetimeMatches: nextProfile.matchesPlayed ?? 0,
-              lifetimeWins: nextProfile.wins ?? 0,
-              lifetimeDistinctGames: nextProfile.distinctGamesPlayed ?? 0,
-              currentLevel: prevLevel,
-              existingStage: nextProfile.levelStageProgress,
-              maxAvailableGames: ALL_GAME_IDS.length,
-            });
-            nextProfile.level = synced.level;
-            nextProfile.levelStageProgress = synced.stageProgress;
-            if (synced.level > prevLevel) {
-              const seeded = new Set<number>(nextProfile.achievedLevelsPoints ?? []);
-              for (let lv = 2; lv <= prevLevel; lv++) seeded.add(lv);
-              nextProfile.achievedLevelsPoints = Array.from(seeded);
-              checkLevelPromotionPoints(
-                synced.level,
-                nextProfile,
-                1,
-                auth.adminConfig.coinRewardsConfig?.levelCoinStep ?? 10,
-              );
-              ensureLevel5InitialLetterUnlock(nextProfile);
+
+            if (extraRewards?.chestId) {
+              const curChests = { ...(nextProfile.unopenedChests ?? {}) };
+              curChests[extraRewards.chestId] = (curChests[extraRewards.chestId] ?? 0) + 1;
+              nextProfile.unopenedChests = curChests;
             }
+
+            if (extraRewards?.packId && extraRewards.packQty) {
+              const curPacks = { ...(nextProfile.unopenedPacks ?? {}) };
+              curPacks[extraRewards.packId] =
+                (curPacks[extraRewards.packId] ?? 0) + extraRewards.packQty;
+              nextProfile.unopenedPacks = curPacks;
+            }
+
+            if (extraRewards?.cardsAdd) {
+              const curCards = { ...(nextProfile.cards ?? {}) };
+              for (const [cId, qty] of Object.entries(extraRewards.cardsAdd)) {
+                curCards[cId] = Math.max(curCards[cId] ?? 0, qty);
+              }
+              nextProfile.cards = curCards;
+            }
+
+            return nextProfile;
+          });
+          extraRewards?.onXpSettled?.(grantedXpOut, wasCappedOut);
+          return true;
+        } finally {
+          pendingPersistCountRef.current = Math.max(0, pendingPersistCountRef.current - 1);
+          if (pendingPersistCountRef.current === 0) {
+            mutatingRef.current = false;
+            setIsMutating(false);
           }
         }
-
-        if (extraRewards?.chestId) {
-          const curChests = { ...(nextProfile.unopenedChests ?? {}) };
-          curChests[extraRewards.chestId] = (curChests[extraRewards.chestId] ?? 0) + 1;
-          nextProfile.unopenedChests = curChests;
-        }
-
-        if (extraRewards?.packId && extraRewards.packQty) {
-          const curPacks = { ...(nextProfile.unopenedPacks ?? {}) };
-          curPacks[extraRewards.packId] =
-            (curPacks[extraRewards.packId] ?? 0) + extraRewards.packQty;
-          nextProfile.unopenedPacks = curPacks;
-        }
-
-        if (extraRewards?.cardsAdd) {
-          const curCards = { ...(nextProfile.cards ?? {}) };
-          for (const [cId, qty] of Object.entries(extraRewards.cardsAdd)) {
-            curCards[cId] = Math.max(curCards[cId] ?? 0, qty);
-          }
-          nextProfile.cards = curCards;
-        }
-
-        return nextProfile;
       });
-      extraRewards?.onXpSettled?.(grantedXpOut, wasCappedOut);
-      return true;
-    } finally {
-      mutatingRef.current = false;
-      setIsMutating(false);
-    }
+    persistQueueRef.current = task;
+    return task;
   }
 
   function handleToggleEquipCard(cardId: string) {

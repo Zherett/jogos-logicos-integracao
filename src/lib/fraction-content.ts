@@ -93,9 +93,30 @@ function buildQuestion(specs: number[]): FractionBuildQuestion {
 function idQuestion(parts: number): FractionIdQuestion {
   const filled = randomInt(1, parts);
   const answer = fracLabel(filled, parts);
+  const targetRatio = filled / parts;
   const pool = shuffle(
     Array.from({ length: parts }, (_, i) => fracLabel(i + 1, parts)).filter((f) => f !== answer),
   ).slice(0, 3);
+  if (pool.length < 3) {
+    const extraPool = shuffle(
+      [2, 3, 4, 5, 6, 8, 10].flatMap((d) =>
+        Array.from({ length: d }, (_, idx) => ({
+          label: fracLabel(idx + 1, d),
+          ratio: (idx + 1) / d,
+        })),
+      ),
+    );
+    for (const item of extraPool) {
+      if (pool.length >= 3) break;
+      if (
+        item.label !== answer &&
+        !pool.includes(item.label) &&
+        Math.abs(item.ratio - targetRatio) > 1e-9
+      ) {
+        pool.push(item.label);
+      }
+    }
+  }
   return {
     kind: "frac-id",
     id: nextId(),

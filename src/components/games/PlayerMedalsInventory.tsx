@@ -14,7 +14,7 @@ import {
   getAllAvailableMedals,
   getTopShowcaseMedals,
   calculateMedalProgress,
-  RARITY_INFO,
+  getMedalRarityInfo,
   CATEGORY_LABELS,
   type MedalCategory,
   type MedalDefinition,
@@ -122,8 +122,8 @@ export function PlayerMedalsInventory({
       }
 
       // Both unlocked: sort by rarity weight (Diamante -> Platina -> Ouro -> Prata -> Bronze)
-      const wA = RARITY_INFO[a.medal.rarity]?.weight ?? 0;
-      const wB = RARITY_INFO[b.medal.rarity]?.weight ?? 0;
+      const wA = getMedalRarityInfo(a.medal.rarity).weight;
+      const wB = getMedalRarityInfo(b.medal.rarity).weight;
       if (wB !== wA) return wB - wA;
 
       return a.medal.title.localeCompare(b.medal.title);
@@ -139,7 +139,7 @@ export function PlayerMedalsInventory({
       const q = search.toLowerCase();
       const effectiveTitle = isSecLocked ? "medalha secreta" : m.title.toLowerCase();
       const effectiveDesc = isSecLocked ? "medalha secreta jogue e descubra" : m.description.toLowerCase();
-      const rLabel = isSecLocked ? "secreta" : (RARITY_INFO[m.rarity]?.label.toLowerCase() ?? "");
+      const rLabel = isSecLocked ? "secreta" : getMedalRarityInfo(m.rarity).label.toLowerCase();
       return (
         effectiveTitle.includes(q) ||
         effectiveDesc.includes(q) ||
@@ -222,7 +222,7 @@ export function PlayerMedalsInventory({
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
                 {showcase.map((m, idx) => {
-                  const rarity = RARITY_INFO[m.rarity];
+                  const rarity = getMedalRarityInfo(m.rarity);
                   const unlocked = unlockedMap.get(m.id);
                   const isSecretRevealed = Boolean(m.isSecret && unlocked);
                   const stackCount = unlocked?.count ?? 1;
@@ -532,7 +532,7 @@ export function PlayerMedalsInventory({
               <option value="ALL">Todas as Raridades</option>
               {(["bronze", "prata", "ouro", "platina", "diamante", "heroi"] as MedalRarity[]).map((r) => (
                 <option key={r} value={r}>
-                  {RARITY_INFO[r].label}
+                  {getMedalRarityInfo(r).label}
                 </option>
               ))}
             </select>
@@ -548,7 +548,7 @@ export function PlayerMedalsInventory({
               const isUnlocked = Boolean(unlocked);
               const isSecretLocked = Boolean(m.isSecret && !isUnlocked);
               const isSecretRevealed = Boolean(m.isSecret && isUnlocked);
-              const rarity = RARITY_INFO[m.rarity];
+              const rarity = getMedalRarityInfo(m.rarity);
               const stackCount = unlocked?.count ?? 1;
               const showStackBadge = isUnlocked && (m.isStackable || stackCount > 1);
 

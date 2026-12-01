@@ -6,7 +6,9 @@ import { nickSlug } from "./player-profile.ts";
 import { safeLocalStorageSet } from "./storage-guard.ts";
 import { GAME_NAMES, type GameId } from "./game-storage.ts";
 import {
+  COARI_OFFSET_MS,
   getOfficialClockOffsetMs,
+  getOfficialNowMs,
   hasOfficialClockSync,
   syncOfficialClock,
 } from "./official-time.ts";
@@ -86,7 +88,7 @@ export const PRESENCE_UPDATED_EVENT = "desafios:presence-updated";
  */
 export function computePresenceStatus(
   record?: { lastSeenAt?: number; lastActiveAt?: number; idleMs?: number; disconnected?: boolean } | null,
-  now = Date.now()
+  now = getOfficialNowMs()
 ): PresenceStatus {
   if (
     !record ||
@@ -129,7 +131,7 @@ export function computePresenceStatus(
  */
 export function formatPresenceTimeAgo(
   record?: { lastActiveAt?: number; lastSeenAt?: number; disconnected?: boolean; idleMs?: number } | null,
-  now = Date.now()
+  now = getOfficialNowMs()
 ): string {
   if (!record) return "Nunca conectou";
 
@@ -171,15 +173,13 @@ export function formatPresenceTimeAgo(
     return diffMin === 1 ? "Online há 1 minuto" : `Online há ${diffMin} minutos`;
   }
 
-const COARI_TZ_OFFSET_MS = -4 * 60 * 60 * 1000;
-
   if (diffHours < 24) {
     return diffHours === 1 ? "Online há 1 hora" : `Online há ${diffHours} horas`;
   }
 
   // Compara dias de calendário no fuso oficial Coari (UTC-4) para nunca rotular anteontem (< 48h) como "ontem"
-  const coariRef = new Date(refTime + COARI_TZ_OFFSET_MS);
-  const coariNow = new Date(now + COARI_TZ_OFFSET_MS);
+  const coariRef = new Date(refTime + COARI_OFFSET_MS);
+  const coariNow = new Date(now + COARI_OFFSET_MS);
   const refDayMs = Date.UTC(
     coariRef.getUTCFullYear(),
     coariRef.getUTCMonth(),
@@ -213,7 +213,7 @@ const COARI_TZ_OFFSET_MS = -4 * 60 * 60 * 1000;
 export function formatPresenceTooltip(
   status: PresenceStatus,
   record?: { lastActiveAt?: number; lastSeenAt?: number; nick?: string; disconnected?: boolean } | null,
-  now = Date.now()
+  now = getOfficialNowMs()
 ): string {
   const nickPrefix = record?.nick ? `${record.nick}: ` : "";
   const timeAgo = formatPresenceTimeAgo(record, now);
@@ -231,7 +231,7 @@ export const ACTIVITY_CHANGED_EVENT = "desafios:activity-changed";
 
 let currentLocalActivity: PlayerActivityInfo = {
   type: "menu",
-  updatedAt: Date.now(),
+  updatedAt: getOfficialNowMs(),
 };
 
 /**
@@ -251,7 +251,7 @@ export function setPlayerCurrentActivity(
   currentLocalActivity = {
     ...activity,
     gameName,
-    updatedAt: Date.now(),
+    updatedAt: getOfficialNowMs(),
   };
 
   if (typeof window !== "undefined") {
@@ -359,7 +359,7 @@ export function getPlayerActivityDetails(
     disconnected?: boolean;
     idleMs?: number;
   } | null,
-  now = Date.now()
+  now = getOfficialNowMs()
 ): {
   type: PlayerActivityType;
   label: string;
@@ -511,7 +511,7 @@ export function loadPresenceStore(): PresenceStore {
 export function savePresenceStore(store: PresenceStore): void {
   if (typeof window === "undefined") return;
   try {
-    store.updatedAt = Date.now();
+    store.updatedAt = getOfficialNowMs();
     const serialized = JSON.stringify(store);
     cachedPresenceRaw = serialized;
     cachedPresenceStore = store;
@@ -526,9 +526,9 @@ export function savePresenceStore(store: PresenceStore): void {
 /**
  * Registra atividade do usuario local na aba (mouse, tecla, toque, scroll)
  */
-let lastLocalActivityTimestamp = Date.now();
+let lastLocalActivityTimestamp = 0;
 
-export function recordLocalUserActivity(now = Date.now()): void {
+export function recordLocalUserActivity(now = getOfficialNowMs()): void {
   lastLocalActivityTimestamp = now;
   if (typeof window !== "undefined") {
     try {
@@ -639,7 +639,7 @@ export function recordPlayerHeartbeat(
 ): PlayerPresenceRecord | null {
   if (!playerId) return null;
   const store = loadPresenceStore();
-  const now = Date.now();
+  const now = getOfficialNowMs();
   const initialSlug =
     data?.nickNormalized ||
     (data?.nick ? nickSlug(data.nick) : undefined);
@@ -797,12 +797,13 @@ async function callPresencePlayFab(
     }
     if (!res) return null;
     const serverDate = getResponseHeaderSafe(res, "date");
-    const json = (await res.json()) as {
+    const json = (await res.json().catch(() => null)) as {
       data?: Record<string, unknown>;
       error?: string;
       errorCode?: number;
       errorMessage?: string;
-    };
+    } | null;
+    if (!json || typeof json !== "object") return null;
 
     // Renovação automática caso o ticket em cache ou na sessão tenha expirado ou sido invalidado no PlayFab
     // IMPORTANTE: No PlayFab, "NotAuthorized" (1075) retorna HTTP 401 e significa apenas que o aluno
@@ -1012,12 +1013,12 @@ function mergeHeartbeatIntoStore(
   try {
     const remote = JSON.parse(rawJson) as Partial<PlayerPresenceRecord>;
 
-    // Normaliza o horário pelo relógio do servidor PlayFab (imune a celular com hora errada)
+    // Normaliza o horário pelo relógio oficial PlayFab (getOfficialNowMs já calibrado)
     if (lastUpdated) {
       const entryMs = Date.parse(lastUpdated);
       if (!Number.isNaN(entryMs)) {
-        const nowMs = Date.now();
-        const ageMs = Math.max(0, nowMs + getOfficialClockOffsetMs() - entryMs);
+        const nowMs = getOfficialNowMs();
+        const ageMs = Math.max(0, nowMs - entryMs);
         const idle =
           typeof remote.idleMs === "number" && remote.idleMs >= 0
             ? remote.idleMs
@@ -1117,7 +1118,7 @@ export async function syncPresenceFromUserData(
   options?: { maxPerCycle?: number; concurrency?: number; force?: boolean },
 ): Promise<void> {
   if (typeof window === "undefined" || !isPlayFabConfigured()) return;
-  const now = Date.now();
+  const now = getOfficialNowMs();
   if (!options?.force && now - lastUserDataPresenceSyncAt < 2500) return;
   if (inFlightUserDataPresenceSync) return inFlightUserDataPresenceSync;
 
@@ -1181,13 +1182,13 @@ export async function syncPresenceFromUserData(
  */
 export async function syncPresenceFromPlayFab(force = false): Promise<void> {
   if (typeof window === "undefined" || !isPlayFabConfigured()) return;
-  const now = Date.now();
+  const now = getOfficialNowMs();
   if (!force && now - lastPresenceCloudSyncAt < 2000) return;
   if (inFlightPresenceSync) return inFlightPresenceSync;
 
   inFlightPresenceSync = (async () => {
     try {
-      lastPresenceCloudSyncAt = Date.now();
+      lastPresenceCloudSyncAt = getOfficialNowMs();
       if (!presenceGroupCreated) {
         await callPresencePlayFab("CreateSharedGroup", {
           SharedGroupId: PRESENCE_SHARED_GROUP_ID,
@@ -1240,7 +1241,6 @@ export async function syncPresenceFromPlayFab(force = false): Promise<void> {
       if (Object.keys(combinedData).length === 0) return;
 
       const localSessionId = loadStoredSession()?.playerId;
-      const syncNow = Date.now();
       let changed = false;
 
       // Mantém calibração de horário com o servidor PlayFab (aguarda na primeira vez para não usar offset 0)
@@ -1251,7 +1251,8 @@ export async function syncPresenceFromPlayFab(force = false): Promise<void> {
       }
       // Recarrega o store apenas APÓS os awaits de rede para nunca perder pulsos locais recentes (Lost Update)
       const store = loadPresenceStore();
-      const curServerNow = syncNow + getOfficialClockOffsetMs();
+      const syncNow = getOfficialNowMs();
+      const curServerNow = syncNow;
 
       for (const [key, entry] of Object.entries(combinedData)) {
         if (!entry?.Value) continue;
@@ -1584,7 +1585,7 @@ export function sortStudentsByPresenceAndLevel<T>(
  */
 export function getPlayerPresenceStatus(
   item: PresenceTargetInput,
-  now = Date.now(),
+  now = getOfficialNowMs(),
 ): PresenceStatus {
   const data =
     typeof item === "string"
@@ -1606,7 +1607,7 @@ export function getPlayerPresenceStatus(
  */
 export function computePresenceSummary(
   targets: PresenceTargetInput[],
-  now = Date.now()
+  now = getOfficialNowMs()
 ): { online: number; idle: number; offline: number; total: number } {
   let online = 0;
   let idle = 0;
@@ -1648,16 +1649,27 @@ function subscribeGlobalPresence(cb: () => void): () => void {
       notifyAll();
     }, 10000);
 
+    const onStorage = (e: StorageEvent) => {
+      if (
+        e.key === null ||
+        e.key === PRESENCE_STORAGE_KEY ||
+        e.key === ACTIVITY_STORAGE_KEY ||
+        e.key === LOCAL_LAST_ACTIVE_KEY
+      ) {
+        notifyAll();
+      }
+    };
+
     window.addEventListener(PRESENCE_UPDATED_EVENT, notifyAll);
     window.addEventListener(ACTIVITY_CHANGED_EVENT, notifyAll);
     window.addEventListener("desafios:x1-lobby-updated", notifyAll);
-    window.addEventListener("storage", notifyAll);
+    window.addEventListener("storage", onStorage);
 
     globalPresenceCleanup = () => {
       window.removeEventListener(PRESENCE_UPDATED_EVENT, notifyAll);
       window.removeEventListener(ACTIVITY_CHANGED_EVENT, notifyAll);
       window.removeEventListener("desafios:x1-lobby-updated", notifyAll);
-      window.removeEventListener("storage", notifyAll);
+      window.removeEventListener("storage", onStorage);
       clearInterval(timer);
       globalPresenceCleanup = null;
     };
@@ -1750,7 +1762,7 @@ export function usePresenceTracker(player?: {
     const nick = player.nick;
     const nickNormalized = player.nickNormalized || (nick ? nickSlug(nick) : undefined);
 
-    let lastRecordedActivity = Date.now();
+    let lastRecordedActivity = getOfficialNowMs();
     let lastRemoteSessionCheckAt = 0;
     recordLocalUserActivity(lastRecordedActivity);
 
@@ -1771,7 +1783,7 @@ export function usePresenceTracker(player?: {
     // Pulso periódico a cada 30 segundos (local + push na nuvem PlayFab, sem baixar toda a rede)
     const pulse = (disconnected = false) => {
       if (cancelled && !disconnected) return;
-      const now = Date.now();
+      const now = getOfficialNowMs();
 
       // Sessão Única Modelo A: Verifica se a conta foi acessada em outro aparelho (local e nuvem)
       if (!disconnected && playerId) {
@@ -1787,7 +1799,7 @@ export function usePresenceTracker(player?: {
             const currentSessionId = loadStoredSession()?.playerId;
             if (currentSessionId && currentSessionId !== expectedId) return;
             if (!valid) {
-              dispatchSessionTerminated(Date.now());
+              dispatchSessionTerminated(getOfficialNowMs());
             }
           });
         }
@@ -1812,7 +1824,7 @@ export function usePresenceTracker(player?: {
 
     // Throttle de interação do usuário (atualiza apenas timestamp leve, sem serializar o store inteiro no toque/scroll)
     const onUserInteraction = () => {
-      const now = Date.now();
+      const now = getOfficialNowMs();
       const wasIdleOrStale = now - lastRecordedActivity >= 60_000;
       if (now - lastRecordedActivity >= 5000) {
         lastRecordedActivity = now;
@@ -1826,7 +1838,7 @@ export function usePresenceTracker(player?: {
 
     const onVisibilityOrFocus = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") {
-        const now = Date.now();
+        const now = getOfficialNowMs();
         lastRecordedActivity = now;
         recordLocalUserActivity(now);
         pulse(false);
@@ -1834,7 +1846,7 @@ export function usePresenceTracker(player?: {
     };
 
     const onActivityChange = () => {
-      const now = Date.now();
+      const now = getOfficialNowMs();
       lastRecordedActivity = now;
       recordLocalUserActivity(now);
       pulse(false);
@@ -1849,7 +1861,7 @@ export function usePresenceTracker(player?: {
     const onPageShow = (event: PageTransitionEvent) => {
       disconnectSent = false;
       if (event.persisted) {
-        const now = Date.now();
+        const now = getOfficialNowMs();
         lastRecordedActivity = now;
         recordLocalUserActivity(now);
         pulse(false);
@@ -1901,7 +1913,7 @@ export function markPlayerDisconnected(player?: {
   nickNormalized?: string;
 } | null): void {
   if (!player?.playerId) return;
-  const now = Date.now();
+  const now = getOfficialNowMs();
   const activeAt = getLocalUserLastActiveAt();
   const rec = recordPlayerHeartbeat(player.playerId, {
     playfabId: player.playfabId,

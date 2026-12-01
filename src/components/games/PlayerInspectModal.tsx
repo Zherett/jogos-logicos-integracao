@@ -67,7 +67,7 @@ import {
   RAIMUNDO_GRADES,
   schoolNeedsGrade,
   SCHOOLS,
-  stageForPlayer,
+  stageForProfile,
   VALID_TURMAS,
   type AgeStageId,
   type TurmaCode,
@@ -112,6 +112,8 @@ interface Props {
 export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpdated }: Props) {
   const auth = usePlayerAuth();
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [inspectTab, setInspectTab] = useState<"perfil" | "medalhas">("perfil");
 
   const effectiveTournamentPoints = useMemo(() => {
@@ -177,6 +179,8 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
     if (open && playerId) {
       const found = getPlayerPublicProfile(playerId);
       setProfile(found);
+      setLoadingProfile(!found);
+      setLoadError(null);
       setIsEditing(false);
       setIsDeleteModalOpen(false);
       setDeleteStep(1);
@@ -195,14 +199,25 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
       void Promise.all([
         syncSinglePlayerFromPlayFab(playerId),
         syncWeeklyTournamentWithPlayFab(),
-      ]).then(() => {
-        if (cancelled) return;
-        const refreshed = getPlayerPublicProfile(playerId);
-        if (refreshed) {
-          setProfile(refreshed);
-          onStudentUpdated?.();
-        }
-      });
+      ])
+        .then(() => {
+          if (cancelled) return;
+          const refreshed = getPlayerPublicProfile(playerId);
+          if (refreshed) {
+            setProfile(refreshed);
+            setLoadError(null);
+          } else if (!found) {
+            setLoadError("Perfil não encontrado no momento.");
+          }
+          setLoadingProfile(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setLoadingProfile(false);
+          if (!found) {
+            setLoadError("Não foi possível carregar o perfil do jogador.");
+          }
+        });
       const onTourUpdated = () => {
         if (cancelled) return;
         const refreshed = getPlayerPublicProfile(playerId);
@@ -219,6 +234,8 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
       };
     } else {
       setProfile(null);
+      setLoadingProfile(false);
+      setLoadError(null);
       setIsEditing(false);
     }
   }, [open, playerId]);
@@ -263,9 +280,48 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
     return calculateStudentScoreBreakdown(pId, profile);
   }, [profile, auth.isAdmin, showLedger, ledgerVersion]);
 
-  if (!profile) return null;
+  if (!profile) {
+    if (!open || !playerId) return null;
+    return (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-w-md rounded-3xl">
+          <DialogHeader>
+            <DialogTitle className="font-display text-lg font-extrabold flex items-center gap-2">
+              <User className="h-5 w-5 text-primary" />
+              Perfil do Jogador
+            </DialogTitle>
+          </DialogHeader>
+          <div className="py-6 flex flex-col items-center justify-center text-center gap-3">
+            {loadingProfile ? (
+              <>
+                <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                <p className="text-sm font-semibold text-muted-foreground">
+                  Carregando dados do jogador...
+                </p>
+              </>
+            ) : (
+              <>
+                <AlertTriangle className="h-7 w-7 text-amber-500" />
+                <p className="text-sm font-semibold text-muted-foreground">
+                  {loadError || "Perfil não encontrado no momento."}
+                </p>
+              </>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              className="mt-1 rounded-xl"
+            >
+              Fechar
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
-  const stageInfo = stageForPlayer(profile.school, profile.birthdate, new Date(), profile.ageStage);
+  const stageInfo = stageForProfile(profile);
   const effProg = getEffectivePlayerProgression(
     profile,
     profile.stats ?? [],
@@ -412,7 +468,7 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
       if (adjType === "tournament_pts") {
         const up = adjRes.profile;
         const pts = Math.max(0, Math.floor(up.tournamentPoints ?? 0));
-        const st = stageForPlayer(up.school, up.birthdate, new Date(), up.ageStage);
+        const st = stageForProfile(up);
         const existingRec = getTournamentStoreRecord(up.id, up.nick);
         await upsertTournamentRecordForPlayer({
           playerId: up.nickNormalized || up.id,

@@ -269,9 +269,11 @@ export function AdminStoreTab({
 
   async function handleUpdateAvatar(id: string, patch: Partial<AvatarDefinition>) {
     const nextList = avatars.map((a) => (a.id === id ? { ...a, ...patch } : a));
+    const extracted = extractCustomAvatarsForStorage(nextList);
     await saveNext(
-      { ...draft, avatarsCatalog: extractCustomAvatarsForStorage(nextList) },
+      { ...draft, avatarsCatalog: extracted },
       "✅ Avatar atualizado na Loja!",
+      extracted.length === 0 ? { allowEmptyCollections: ["avatarsCatalog"] } : undefined,
     );
   }
 
@@ -289,9 +291,11 @@ export function AdminStoreTab({
 
   async function handleUpdateAura(id: string, patch: Partial<AuraDefinition>) {
     const nextList = auras.map((a) => (a.id === id ? { ...a, ...patch } : a));
+    const extracted = extractCustomAurasForStorage(nextList);
     await saveNext(
-      { ...draft, aurasCatalog: extractCustomAurasForStorage(nextList) },
+      { ...draft, aurasCatalog: extracted },
       "✅ Aura atualizada na Loja!",
+      extracted.length === 0 ? { allowEmptyCollections: ["aurasCatalog"] } : undefined,
     );
   }
 

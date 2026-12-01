@@ -35,9 +35,9 @@ import {
 import { safeLocalStorageSet } from "./storage-guard.ts";
 import {
   __setOfficialClockOffsetForTests,
-  COARI_OFFSET_MS,
-  getCalibratedServerUtcMs,
   getCoariDateKey,
+  getOfficialNow,
+  registerOfficialClockWakeHandler,
   syncOfficialClock,
 } from "./official-time.ts";
 import {
@@ -125,6 +125,7 @@ import {
   SCHOOLS,
   schoolSlug,
   stageForPlayer,
+  stageForProfile,
   stageFromBirthdate,
   studentCustomId,
   syncLevelStageProgress,
@@ -432,6 +433,7 @@ export interface PlayerProfile {
   dailyTournamentEntries?: number;
   tournamentPoints?: number;
   bestTournamentPoints?: number;
+  tournamentPointsSpentSeason?: number;
   tournamentRankId?: string;
   tournamentWeekKey?: string;
   dailyXpDate?: string;
@@ -653,51 +655,162 @@ export function isPlayFabConfigured(): boolean {
 }
 
 export function getAdminPin(): string {
-  if (typeof window !== "undefined") {
-    const custom = window.localStorage.getItem(ADMIN_PIN_KEY);
-    if (custom && custom.trim().length >= 4) return custom.trim();
-  }
   const envPin = (import.meta.env?.VITE_ADMIN_PIN as string | undefined)?.trim();
-  return envPin || "SEMED26";
+  return envPin || "";
 }
 
-export function setAdminPin(newPin: string) {
+export function setAdminPin(_newPin: string) {
   if (typeof window === "undefined") return;
-  const clean = newPin.trim();
-  if (clean.length >= 4) {
-    safeLocalStorageSet(ADMIN_PIN_KEY, clean);
+  try {
+    window.localStorage.removeItem(ADMIN_PIN_KEY);
+  } catch {
+    /* ignore */
   }
 }
 
-const ADMIN_TICKET_CACHE_KEY = "desafios-playfab-admin-ticket-v1";
-const ADMIN_TICKET_TTL_MS = 20 * 60 * 60 * 1000; // 20 horas
-let cachedAdminTicket: string | null = null;
-let cachedAdminTicketTime = 0;
+const ADMIN_PIN_RATE_LIMIT_KEY = "desafios-admin-pin-rate-limit-v1";
+const ADMIN_PIN_MAX_ATTEMPTS = 5;
+const ADMIN_PIN_COOLDOWN_MS = 60_000;
+const ADMIN_PIN_EXTENDED_COOLDOWN_MS = 300_000;
 
-export function clearCachedAdminPlayFabTicket() {
-  cachedAdminTicket = null;
-  cachedAdminTicketTime = 0;
+interface AdminPinRateState {
+  failedAttempts: number;
+  blockedUntil: number;
+}
+
+let memoryAdminPinRate: AdminPinRateState = { failedAttempts: 0, blockedUntil: 0 };
+
+function loadAdminPinRateState(): AdminPinRateState {
   if (typeof window !== "undefined") {
     try {
-      window.localStorage.removeItem(ADMIN_TICKET_CACHE_KEY);
+      const raw = window.sessionStorage?.getItem(ADMIN_PIN_RATE_LIMIT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<AdminPinRateState>;
+        if (typeof parsed.failedAttempts === "number" && typeof parsed.blockedUntil === "number") {
+          memoryAdminPinRate = {
+            failedAttempts: Math.max(0, parsed.failedAttempts),
+            blockedUntil: Math.max(0, parsed.blockedUntil),
+          };
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return memoryAdminPinRate;
+}
+
+function saveAdminPinRateState(state: AdminPinRateState): void {
+  memoryAdminPinRate = state;
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage?.setItem(ADMIN_PIN_RATE_LIMIT_KEY, JSON.stringify(state));
     } catch {
       /* ignore */
     }
   }
 }
 
-export function setCachedAdminPlayFabTicket(ticket: string | null) {
+export function checkAdminPinRateLimit(nowMs = Date.now()): {
+  blocked: boolean;
+  remainingSeconds: number;
+} {
+  const state = loadAdminPinRateState();
+  if (state.blockedUntil > nowMs) {
+    return {
+      blocked: true,
+      remainingSeconds: Math.max(1, Math.ceil((state.blockedUntil - nowMs) / 1000)),
+    };
+  }
+  return { blocked: false, remainingSeconds: 0 };
+}
+
+export function recordAdminPinFailure(nowMs = Date.now()): {
+  blocked: boolean;
+  remainingSeconds: number;
+} {
+  const prev = loadAdminPinRateState();
+  const nextAttempts = prev.failedAttempts + 1;
+  let cooldownMs = 0;
+  if (nextAttempts >= ADMIN_PIN_MAX_ATTEMPTS * 2) {
+    cooldownMs = ADMIN_PIN_EXTENDED_COOLDOWN_MS;
+  } else if (nextAttempts >= ADMIN_PIN_MAX_ATTEMPTS) {
+    cooldownMs = ADMIN_PIN_COOLDOWN_MS;
+  }
+  const nextState: AdminPinRateState = {
+    failedAttempts: nextAttempts,
+    blockedUntil: cooldownMs > 0 ? nowMs + cooldownMs : 0,
+  };
+  saveAdminPinRateState(nextState);
+  return {
+    blocked: cooldownMs > 0,
+    remainingSeconds: cooldownMs > 0 ? Math.ceil(cooldownMs / 1000) : 0,
+  };
+}
+
+export function resetAdminPinRateLimit(): void {
+  saveAdminPinRateState({ failedAttempts: 0, blockedUntil: 0 });
+}
+
+const ADMIN_TICKET_CACHE_KEY = "desafios-playfab-admin-ticket-v1";
+const ADMIN_TICKET_TTL_MS = 20 * 60 * 60 * 1000; // 20 horas
+let cachedAdminTicket: string | null = null;
+let cachedAdminTicketTime = 0;
+let cachedAdminTicketOwner: string | null = null;
+
+function isAdminSessionPlayerId(playerId?: string | null): boolean {
+  const pid = playerId?.trim().toLowerCase();
+  return pid === "josiney" || pid === "quemuel" || pid === "admin";
+}
+
+export function clearCachedAdminPlayFabTicket() {
+  cachedAdminTicket = null;
+  cachedAdminTicketTime = 0;
+  cachedAdminTicketOwner = null;
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage?.removeItem(ADMIN_TICKET_CACHE_KEY);
+    } catch {
+      /* ignore */
+    }
+    try {
+      window.localStorage?.removeItem(ADMIN_TICKET_CACHE_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function setCachedAdminPlayFabTicket(
+  ticket: string | null,
+  ownerPlayerId?: string | null,
+) {
   if (!ticket) {
     clearCachedAdminPlayFabTicket();
     return;
   }
+  const resolvedOwner = ownerPlayerId ?? loadStoredSession()?.playerId ?? null;
   cachedAdminTicket = ticket;
   cachedAdminTicketTime = Date.now();
+  cachedAdminTicketOwner = resolvedOwner;
   if (typeof window !== "undefined") {
-    safeLocalStorageSet(
-      ADMIN_TICKET_CACHE_KEY,
-      JSON.stringify({ ticket: cachedAdminTicket, at: cachedAdminTicketTime }),
-    );
+    try {
+      window.sessionStorage?.setItem(
+        ADMIN_TICKET_CACHE_KEY,
+        JSON.stringify({
+          ticket: cachedAdminTicket,
+          at: cachedAdminTicketTime,
+          owner: cachedAdminTicketOwner,
+        }),
+      );
+    } catch {
+      /* ignore */
+    }
+    try {
+      window.localStorage?.removeItem(ADMIN_TICKET_CACHE_KEY);
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -729,27 +842,55 @@ export function clearExpiredStoredSessionTicket(failedTicket?: string | null): v
 }
 
 export async function getAdminPlayFabTicket(): Promise<string | null> {
+  const activeSess = loadStoredSession();
+  const activePlayerId = activeSess?.playerId ?? null;
+  const adminUnlocked = isAdminUnlockedSession();
+  const isNonAdminStudentSession = Boolean(
+    activePlayerId && !adminUnlocked && !isAdminSessionPlayerId(activePlayerId),
+  );
+
+  const canUseCachedAdminTicket = (owner: string | null | undefined): boolean => {
+    if (isNonAdminStudentSession) return false;
+    if (owner && activePlayerId && owner !== activePlayerId && !adminUnlocked) {
+      return false;
+    }
+    return true;
+  };
+
   if (cachedAdminTicket && Date.now() - cachedAdminTicketTime < ADMIN_TICKET_TTL_MS) {
-    return cachedAdminTicket;
+    if (canUseCachedAdminTicket(cachedAdminTicketOwner)) {
+      return cachedAdminTicket;
+    }
+    clearCachedAdminPlayFabTicket();
   }
   if (typeof window !== "undefined") {
     try {
-      const raw = window.localStorage.getItem(ADMIN_TICKET_CACHE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { ticket: string; at: number };
+      const rawSession = window.sessionStorage?.getItem(ADMIN_TICKET_CACHE_KEY);
+      if (rawSession) {
+        const parsed = JSON.parse(rawSession) as {
+          ticket: string;
+          at: number;
+          owner?: string | null;
+        };
         if (parsed.ticket && Date.now() - parsed.at < ADMIN_TICKET_TTL_MS) {
-          cachedAdminTicket = parsed.ticket;
-          cachedAdminTicketTime = parsed.at;
-          return parsed.ticket;
+          if (canUseCachedAdminTicket(parsed.owner ?? null)) {
+            cachedAdminTicket = parsed.ticket;
+            cachedAdminTicketTime = parsed.at;
+            cachedAdminTicketOwner = parsed.owner ?? null;
+            return parsed.ticket;
+          }
+          clearCachedAdminPlayFabTicket();
         }
       }
+      // Limpa eventual entrada legada em localStorage para evitar vazamento entre sessões
+      window.localStorage?.removeItem(ADMIN_TICKET_CACHE_KEY);
     } catch {
       /* ignore */
     }
   }
   // Nunca autentica automaticamente com credenciais administrativas no cliente.
   // Para operações em SharedGroupData público, utiliza a sessão do próprio usuário logado (se válida) ou visitante.
-  const storedTicket = loadStoredSession()?.sessionTicket;
+  const storedTicket = activeSess?.sessionTicket;
   const validStoredTicket =
     storedTicket && !storedTicket.startsWith("admin-") ? storedTicket : null;
   return validStoredTicket ?? (await getViewerPlayFabTicket());
@@ -903,11 +1044,7 @@ function parseAndCleanRegistry(): { reg: Record<string, StoredAccount>; raw: str
     // Sanitização LGPD automática no cache local: remove birthdate e abrevia full_name legado
     if (acc.profile.birthdate) {
       if (!acc.profile.ageStage) {
-        acc.profile.ageStage = stageForPlayer(
-          acc.profile.school,
-          acc.profile.birthdate,
-          new Date(),
-        ).id;
+        acc.profile.ageStage = stageForProfile(acc.profile).id;
       }
       acc.profile.birthdate = "";
       tombstoneCleaned = true;
@@ -950,6 +1087,19 @@ export function loadRegistryReadOnly(): Record<string, StoredAccount> {
     return {};
   }
 }
+
+function cloneAccountForRead(rawAcc: StoredAccount): StoredAccount {
+  return {
+    ...rawAcc,
+    profile: { ...rawAcc.profile },
+    stats: Array.isArray(rawAcc.stats) ? rawAcc.stats.map((s) => ({ ...s })) : [],
+  };
+}
+
+let alignedReadOnlyAccountCache = new WeakMap<
+  StoredAccount,
+  { preSig: string; aligned: StoredAccount }
+>();
 
 export function loadRegistry(): Record<string, StoredAccount> {
   if (typeof window === "undefined") return inMemoryRegistry;
@@ -1129,7 +1279,18 @@ export async function callPlayFabClient<T>(
     if (!response) {
       return { data: null, error: "Falha de conexão com a rede. Verifique sua conexão com a internet." };
     }
-    const json = (await response.json()) as PlayFabResponse<T>;
+    let json: PlayFabResponse<T> | null = null;
+    try {
+      json = (await response.json()) as PlayFabResponse<T>;
+    } catch {
+      json = null;
+    }
+    if (!json || typeof json !== "object") {
+      return {
+        data: null,
+        error: `Resposta inválida do servidor PlayFab (HTTP ${response.status}).`,
+      };
+    }
     if (!response.ok || json.error) {
       // IMPORTANTE: No PlayFab Client API, "NotAuthorized" (errorCode 1075) retorna HTTP 401!
       // Ele indica apenas falta de associação em um SharedGroup, NUNCA que o SessionTicket expirou.
@@ -1170,11 +1331,14 @@ export async function callPlayFabClient<T>(
         canRetryAuth &&
         (READ_ONLY_VIEWER_FALLBACK_ENDPOINTS.has(endpoint) || endpoint === "UpdateSharedGroupData")
       ) {
-        // Se o ticket em uso era de visitante ou fallback não-canônico ("semedv..."), invalida o cache antes de renovar
-        if (effectiveTicket === cachedViewerTicket || !isCanonicalViewerTicket(effectiveTicket)) {
+        // Invalida o cache do viewer apenas se o ticket usado era o próprio viewer cacheado (ou se o cache estiver corrompido)
+        if (
+          effectiveTicket === cachedViewerTicket ||
+          (cachedViewerTicket && !isCanonicalViewerTicket(cachedViewerTicket))
+        ) {
           clearViewerTicket();
         }
-        // Sem apagar o sessionTicket do jogador, tenta novamente com a conta compartilhada semedvisitante
+        // Sem apagar o sessionTicket do jogador nem o cache válido de semedvisitante, tenta com o viewer
         const fallbackTk = await getViewerPlayFabTicket();
         if (fallbackTk && fallbackTk !== effectiveTicket) {
           return callPlayFabClient<T>(endpoint, body, fallbackTk, false);
@@ -1333,6 +1497,8 @@ export function executeActivitySeasonReset(options: {
       : 0;
     if (remainingPoints > 0) {
       acc.profile.pointsBalance = 0;
+      acc.profile.pointsSpentTotal =
+        Math.max(0, Math.floor(acc.profile.pointsSpentTotal ?? 0)) + remainingPoints;
       awardCoins(
         acc.profile,
         remainingPoints,
@@ -1613,6 +1779,7 @@ export async function restoreRankedSeasonToOne(options?: {
   saveRegistry(reg);
   invalidatePioneersCache();
   alignedAccountSignatures.clear();
+  alignedReadOnlyAccountCache = new WeakMap();
 
   const cleanedHistory = (cfg.resetHistory ?? []).filter(
     (entry) => !(entry.id.startsWith("rst_rnk_") && entry.seasonId === 1),
@@ -2017,7 +2184,28 @@ export async function syncAdminConfigFromPlayFab(sessionTicket?: string): Promis
           const remoteRev = Math.max(0, Math.floor(Number(remote.configRevision) || 0));
           const titleRev = Math.max(0, Math.floor(Number(titleRemote.configRevision) || 0));
           if (!raw || titleRev > remoteRev) {
-            remote = { ...remote, ...titleRemote };
+            const preservedHeavy: Partial<PlatformAdminConfig> = {};
+            const heavyKeys = [
+              "cardsCatalog",
+              "cardPacks",
+              "chestsCatalog",
+              "avatarsCatalog",
+              "aurasCatalog",
+              "inboxMessages",
+              "adminMedalNotifications",
+            ] as const;
+            for (const hk of heavyKeys) {
+              const remVal = remote[hk];
+              const titVal = titleRemote[hk];
+              if (
+                Array.isArray(remVal) &&
+                remVal.length > 0 &&
+                (!Array.isArray(titVal) || titVal.length === 0)
+              ) {
+                (preservedHeavy as Record<string, unknown>)[hk] = remVal;
+              }
+            }
+            remote = { ...remote, ...titleRemote, ...preservedHeavy };
           }
         }
         storeCachedRemoteConfig(JSON.stringify(remote));
@@ -2427,19 +2615,30 @@ export async function pushAdminConfigToPlayFab(
       }
     }
 
-    // Commit atômico: grava PlatformAdminCardsMeta por último e remove blocos antigos excedentes
+    // Commit atômico: grava PlatformAdminCardsMeta primeiro e remove blocos antigos excedentes em lotes de até 10 chaves
     const keysToRemove: string[] = [];
     for (let k = chunks.length; k < remotePrevChunkCount; k++) {
       keysToRemove.push(`${ADMIN_CARDS_CHUNK_PREFIX}${k}`);
     }
     const metaWriteRes = await writeUpdateWithRetry({
       Data: { [ADMIN_CARDS_META_USERDATA_KEY]: JSON.stringify(meta) },
-      ...(keysToRemove.length > 0 ? { KeysToRemove: keysToRemove } : {}),
       Permission: "Public",
     });
     if (metaWriteRes.error) {
       lastAdminCloudSyncError = metaWriteRes.error;
       return saved;
+    }
+    if (keysToRemove.length > 0) {
+      for (const removeBatch of splitIntoPlayFabKeyBatches(keysToRemove, 10)) {
+        const pruneRes = await writeUpdateWithRetry({
+          KeysToRemove: removeBatch,
+          Permission: "Public",
+        });
+        if (pruneRes.error) {
+          lastAdminCloudSyncError = pruneRes.error;
+          return saved;
+        }
+      }
     }
   }
 
@@ -2457,7 +2656,22 @@ export async function pushAdminConfigToPlayFab(
     storeCachedRemoteConfig(JSON.stringify(saved));
     const realAdminTicket = await getAdminPlayFabTicket();
     if (realAdminTicket && !realAdminTicket.startsWith("admin-")) {
-      void saveAdminConfigViaCloudScript(callPlayFabClient, saved, options, realAdminTicket);
+      // Espelha somente coreConfig no TitleData (preservando configRevision já incrementada e sem estourar cota de bytes com catálogos)
+      const mirrorResult = await saveAdminConfigViaCloudScript(
+        callPlayFabClient,
+        coreConfig as PlatformAdminConfig,
+        {
+          domain: options?.domain,
+          allowSeasonChange: options?.allowSeasonChange,
+          allowEmptyCollections: options?.allowEmptyCollections,
+          clearFields: options?.clearFields as readonly string[] | undefined,
+          preserveIncomingRevision: true,
+        },
+        realAdminTicket,
+      );
+      if (mirrorResult && mirrorResult.ok === false && mirrorResult.error) {
+        console.warn("[AdminConfig] Aviso ao espelhar TitleData via CloudScript:", mirrorResult.error);
+      }
     }
   }
   return saved;
@@ -2466,7 +2680,7 @@ export async function pushAdminConfigToPlayFab(
 /* --------------------- Auth & Profile Operations --------------------- */
 
 const weekKeyCacheByDate = new Map<string, string>();
-function getCurrentWeekKey(now = new Date()): string {
+function getCurrentWeekKey(now = getOfficialNow()): string {
   const dk = getLocalDateKey(now);
   const cached = weekKeyCacheByDate.get(dk);
   if (cached) return cached;
@@ -2508,18 +2722,11 @@ function computeAccountAlignmentSignature(
   return `${p.id}|${p.nickNormalized}|${p.xp ?? 0}|${p.seasonXp ?? 0}|${p.level ?? 1}|${p.matchesPlayed ?? 0}|${p.totalMatches ?? 0}|${p.wins ?? 0}|${p.distinctGamesPlayed ?? 0}|${p.tournamentPoints ?? 0}|${p.bestTournamentPoints ?? 0}|${p.tournamentRankId ?? ""}|${p.rankedSeasonId ?? 1}|${p.seasonId ?? 1}|${p.dailyXpDate ?? ""}|${p.dailyPostCapDate ?? ""}|${p.weeklyX1WeekKey ?? ""}|${p.x1Wins ?? 0}|${p.x1Matches ?? 0}|${p.careerPoints ?? -1}|${p.pointsBalance ?? -1}|${p.birthdate ?? ""}|${p.school ?? ""}|${p.grade ?? ""}|${p.turma ?? ""}|${p.unlockedMedals?.length ?? 0}|${p.tournamentMedals?.length ?? 0}|${p.badges?.length ?? 0}|${stats.length}:${sumPlays}:${sumWins}:${sumBestScore}:${sumBestLevel}:${sumFlawless}|${cfg.seasonId}|${cfg.rankedSeasonId ?? 1}|${cfg.customMedals?.length ?? 0}|${disabledGames}|${todayKey}|${currentWeekKey}|${tourPoints}|${isCurrentActivePlayer ? (p.lastDailyLoginPointsDate ?? "") : "inactive"}|${options?.skipPodiumCleanse ? 1 : 0}:${options?.skipMedalPrune ? 1 : 0}`;
 }
 
-export function ensurePlayerSeasonAligned(
+function computePreAlignmentSignature(
   acc: StoredAccount,
   cfg: PlatformAdminConfig,
   options?: { skipPodiumCleanse?: boolean; skipMedalPrune?: boolean },
-): StoredAccount {
-  if (!acc || !acc.profile) return acc;
-  const pKey = (acc.profile.nickNormalized || acc.profile.id || "").toLowerCase().trim();
-  if (pKey && aligningPlayerKeys.has(pKey)) {
-    return acc;
-  }
-  if (pKey) aligningPlayerKeys.add(pKey);
-  try {
+) {
   const activeSession = loadStoredSession();
   const isCurrentActivePlayer = Boolean(
     activeSession?.playerId &&
@@ -2540,17 +2747,69 @@ export function ensurePlayerSeasonAligned(
       : null;
   const tourPoints =
     typeof tourRec?.tournamentPoints === "number" ? Math.max(0, tourRec.tournamentPoints) : 0;
+  const preSig = computeAccountAlignmentSignature(
+    acc,
+    cfg,
+    todayKey,
+    currentWeekKey,
+    tourPoints,
+    isCurrentActivePlayer,
+    options,
+  );
+  return {
+    isCurrentActivePlayer,
+    authoritativeNow,
+    todayKey,
+    currentWeekKey,
+    currentRankedSeason,
+    playerRankedSeason,
+    tourRec,
+    tourPoints,
+    preSig,
+  };
+}
+
+export function ensurePlayerSeasonAlignedReadOnly(
+  rawAcc: StoredAccount,
+  cfg: PlatformAdminConfig,
+  options?: { skipPodiumCleanse?: boolean; skipMedalPrune?: boolean },
+): StoredAccount {
+  if (!rawAcc || !rawAcc.profile) return rawAcc;
+  const { preSig } = computePreAlignmentSignature(rawAcc, cfg, options);
+  const cached = alignedReadOnlyAccountCache.get(rawAcc);
+  if (cached && cached.preSig === preSig) {
+    return cached.aligned;
+  }
+  const aligned = ensurePlayerSeasonAligned(cloneAccountForRead(rawAcc), cfg, options);
+  alignedReadOnlyAccountCache.set(rawAcc, { preSig, aligned });
+  return aligned;
+}
+
+export function ensurePlayerSeasonAligned(
+  acc: StoredAccount,
+  cfg: PlatformAdminConfig,
+  options?: { skipPodiumCleanse?: boolean; skipMedalPrune?: boolean },
+): StoredAccount {
+  if (!acc || !acc.profile) return acc;
+  const pKey = (acc.profile.nickNormalized || acc.profile.id || "").toLowerCase().trim();
+  if (pKey && aligningPlayerKeys.has(pKey)) {
+    return acc;
+  }
+  if (pKey) aligningPlayerKeys.add(pKey);
+  try {
+  const {
+    isCurrentActivePlayer,
+    authoritativeNow,
+    todayKey,
+    currentWeekKey,
+    currentRankedSeason,
+    playerRankedSeason,
+    tourRec,
+    tourPoints,
+    preSig,
+  } = computePreAlignmentSignature(acc, cfg, options);
 
   if (pKey && acc.passwordHash) {
-    const preSig = computeAccountAlignmentSignature(
-      acc,
-      cfg,
-      todayKey,
-      currentWeekKey,
-      tourPoints,
-      isCurrentActivePlayer,
-      options,
-    );
     if (alignedAccountSignatures.get(pKey) === preSig) {
       return acc;
     }
@@ -2611,6 +2870,7 @@ export function ensurePlayerSeasonAligned(
     const prevSeasonPts = Math.max(0, Math.floor(acc.profile.tournamentPoints ?? 0));
     acc.profile.tournamentPoints = 0;
     acc.profile.bestTournamentPoints = 0;
+    acc.profile.tournamentPointsSpentSeason = 0;
     acc.profile.tournamentRankId = "bronze_1";
     acc.profile.rankedSeasonId = currentRankedSeason;
     if (prevSeasonPts > 0) {
@@ -2638,9 +2898,11 @@ export function ensurePlayerSeasonAligned(
     // Desacoplamento estrito: usa apenas tournamentPoints legítimos (nunca bestScore de jogo)
     const profPoints =
       typeof acc.profile.tournamentPoints === "number" ? Math.max(0, acc.profile.tournamentPoints) : 0;
-    const paidSpentToday = (acc.profile.dailyTournamentEntries ?? 0) > TOURNAMENT_DAILY_FREE_ENTRIES;
+    const paidSpentInSeason =
+      (acc.profile.dailyTournamentEntries ?? 0) > TOURNAMENT_DAILY_FREE_ENTRIES ||
+      (acc.profile.tournamentPointsSpentSeason ?? 0) > 0;
     const shouldRestoreFromBest =
-      !paidSpentToday &&
+      !paidSpentInSeason &&
       profPoints === 0 &&
       tourPoints === 0 &&
       (acc.profile.bestTournamentPoints ?? 0) > 0;
@@ -3141,12 +3403,7 @@ export function ensurePlayerSeasonAligned(
 
   // Sanitization: Players in Etapa 3 (Comunidade) cannot belong to elementary SEMED schools or classes.
   // If institution is "Nenhuma" or "Outro", grade and turma are always null.
-  const alignedStage = stageForPlayer(
-    acc.profile.school,
-    acc.profile.birthdate,
-    new Date(),
-    acc.profile.ageStage,
-  ).id;
+  const alignedStage = stageForProfile(acc.profile).id;
   if (alignedStage === "etapa_3") {
     if (isOfficialSemedSchool(acc.profile.school)) {
       acc.profile.school = "Outro";
@@ -3352,7 +3609,11 @@ function buildAccountFromPlayFabPayload(
       : SCHOOLS[0].name;
   const resolvedAgeStage =
     parsedProfile.ageStage ??
-    stageForPlayer(resolvedSchool, parsedProfile.birthdate, new Date()).id;
+    stageForProfile({
+      school: resolvedSchool,
+      birthdate: parsedProfile.birthdate,
+      grade: parsedProfile.grade,
+    }).id;
   const mergedProfile: PlayerProfile = {
     id: playfabId ?? `pf_${slug}`,
     playfabId,
@@ -4016,7 +4277,12 @@ export async function playfabSignUp(data: SignUpData): Promise<{
   }
 
   const resolvedAgeStage: AgeStageId =
-    data.ageStage ?? stageForPlayer(data.school, data.birthdate, new Date()).id;
+    data.ageStage ??
+    stageForProfile({
+      school: data.school,
+      birthdate: data.birthdate,
+      grade: data.grade,
+    }).id;
   const isOver15 = resolvedAgeStage === "etapa_3";
   let resolvedSchool = data.school;
   if (isOver15 && isOfficialSemedSchool(data.school)) {
@@ -4150,11 +4416,8 @@ export async function playfabSignIn(
     let adminAuthenticated = false;
 
     const existingAdmin = reg[adminKey];
-    const customLocalPin =
-      typeof window !== "undefined" ? window.localStorage.getItem(ADMIN_PIN_KEY)?.trim().toUpperCase() : undefined;
     const matchesOfficialAdminCredential =
       rawUpperHash === ADMIN_PASSWORD_HASHES[adminKey] ||
-      Boolean(customLocalPin && customLocalPin.length >= 4 && rawUpper === customLocalPin) ||
       Boolean(existingAdmin?.passwordHash && existingAdmin.passwordHash === rawUpperHash);
 
     if (isPlayFabConfigured()) {
@@ -4168,8 +4431,8 @@ export async function playfabSignIn(
         adminSessionTicket = pfLogin.data.SessionTicket;
         adminPlayFabId = pfLogin.data.PlayFabId;
         adminAuthenticated = true;
-        setCachedAdminPlayFabTicket(adminSessionTicket);
-        void verifyAdminSessionCloud(callPlayFabClient, adminSessionTicket);
+        setCachedAdminPlayFabTicket(adminSessionTicket, adminKey);
+        await verifyAdminSessionCloud(callPlayFabClient, adminSessionTicket).catch(() => null);
       } else if (matchesOfficialAdminCredential) {
         // Autenticado pela credencial oficial do ADM: sincroniza via SharedGroup (semedvisitante)
         // sem depender da senha cadastrada manualmente no PlayFab Game Manager.
@@ -4177,8 +4440,7 @@ export async function playfabSignIn(
       }
     } else {
       const expectedPin = getAdminPin().toUpperCase();
-      const masterCode = loadAdminConfig().masterCode.toUpperCase();
-      if (matchesOfficialAdminCredential || rawUpper === expectedPin || rawUpper === masterCode) {
+      if (matchesOfficialAdminCredential || (expectedPin.length >= 4 && rawUpper === expectedPin)) {
         adminAuthenticated = true;
       }
     }
@@ -4651,6 +4913,7 @@ function syncLocalBrowserFromAccount(account: StoredAccount) {
 export function playfabSignOut() {
   saveStoredSession(null);
   setAdminUnlockedSession(false);
+  clearCachedAdminPlayFabTicket();
   clearServerVerifiedAdminTickets();
   clearLocalStats();
   clearUnlocked();
@@ -4776,7 +5039,7 @@ async function pushProfileToPlayFab(
           grade: p.grade,
           turma: p.turma ?? null,
           pendingTurmaRequest: p.pendingTurmaRequest ?? null,
-          ageStage: p.ageStage ?? stageForPlayer(p.school, p.birthdate, new Date()).id,
+          ageStage: p.ageStage ?? stageForProfile(p).id,
           xp: p.xp,
           seasonXp: p.seasonXp,
           level: p.level,
@@ -5339,7 +5602,11 @@ export async function syncStudentRosterFromPlayFab(
               ageStage:
                 p.ageStage ??
                 parsedItem.ageStage ??
-                stageForPlayer(p.school || parsedItem.school, p.birthdate || parsedItem.birthdate, new Date()).id,
+                stageForProfile({
+                  school: p.school || parsedItem.school,
+                  birthdate: p.birthdate || parsedItem.birthdate,
+                  grade: p.grade ?? parsedItem.grade,
+                }).id,
               xp: Math.max(p.xp ?? 0, parsedItem.xp ?? 0),
               seasonXp: Math.max(p.seasonXp ?? 0, parsedItem.seasonXp ?? 0),
               level: Math.max(p.level ?? 1, parsedItem.level ?? 1),
@@ -5551,13 +5818,14 @@ export async function syncStudentRosterFromPlayFab(
               parsed.ageStage ??
               existing?.profile.ageStage ??
               udProf?.ageStage ??
-              stageForPlayer(
-                parsed.school && isValidSchool(parsed.school)
-                  ? parsed.school
-                  : existing?.profile.school || udProf?.school || SCHOOLS[0].name,
-                parsed.birthdate || existing?.profile.birthdate || udProf?.birthdate,
-                new Date(),
-              ).id,
+              stageForProfile({
+                school:
+                  parsed.school && isValidSchool(parsed.school)
+                    ? parsed.school
+                    : existing?.profile.school || udProf?.school || SCHOOLS[0].name,
+                birthdate: parsed.birthdate || existing?.profile.birthdate || udProf?.birthdate,
+                grade: parsed.grade ?? existing?.profile.grade ?? udProf?.grade ?? null,
+              }).id,
             xp: (() => {
               const existingIsAdmin = isSpecialAdminAccount(existing?.profile) || existing?.profile.isAdmin;
               if (existingIsAdmin && isStudent) return 0;
@@ -6662,14 +6930,17 @@ export async function syncAdminMedalNotificationsFromPlayFab(
 
         if (res.data?.Data) {
           const ninetyDaysAgoMs = Date.now() - 90 * 24 * 60 * 60 * 1000;
-          const expiredKeys: string[] = [];
+          const activeMessageIds = new Set(
+            (cfg.inboxMessages ?? []).map((m) => m.id).filter((id): id is string => Boolean(id)),
+          );
+          const expiredReceipts = pruneExpiredInboxReceiptsFromData(
+            res.data.Data,
+            activeMessageIds,
+          );
+          const expiredKeys: string[] = [...expiredReceipts];
           for (const [k, v] of Object.entries(res.data.Data)) {
             const lastMs = v?.LastUpdated ? Date.parse(v.LastUpdated) : NaN;
-            if (
-              !Number.isNaN(lastMs) &&
-              lastMs < ninetyDaysAgoMs &&
-              (k.startsWith("inbox_read_") || k.startsWith("notif_"))
-            ) {
+            if (!Number.isNaN(lastMs) && lastMs < ninetyDaysAgoMs && k.startsWith("notif_")) {
               expiredKeys.push(k);
             }
             if (!k.startsWith("notif_") || !v?.Value) continue;
@@ -6687,18 +6958,21 @@ export async function syncAdminMedalNotificationsFromPlayFab(
               // ignore
             }
           }
-          // Poda automática em segundo plano (> 90 dias, até 30 chaves por ciclo) apenas em sessão ADM
+          // Poda automática em segundo plano (> 90 dias, em lotes de até 10 chaves conforme cota do PlayFab)
           if (expiredKeys.length > 0 && isAdminUnlockedSession()) {
-            void acquireCanonicalConfigWriteTicket().then((canonTk) => {
+            const batches = splitIntoPlayFabKeyBatches(expiredKeys.slice(0, 30), 10);
+            void acquireCanonicalConfigWriteTicket().then(async (canonTk) => {
               if (!canonTk) return;
-              void callPlayFabClient(
-                "UpdateSharedGroupData",
-                {
-                  SharedGroupId: ADMIN_NOTIFICATIONS_SHARED_GROUP_ID,
-                  KeysToRemove: expiredKeys.slice(0, 30),
-                },
-                canonTk,
-              );
+              for (const batch of batches) {
+                await callPlayFabClient(
+                  "UpdateSharedGroupData",
+                  {
+                    SharedGroupId: ADMIN_NOTIFICATIONS_SHARED_GROUP_ID,
+                    KeysToRemove: batch,
+                  },
+                  canonTk,
+                );
+              }
             });
           }
         }
@@ -7149,11 +7423,11 @@ export async function updateStudentProfileByAdmin(args: {
     acc.profile.ageStage = args.ageStage;
     acc.profile.birthdate = "";
   } else if (args.birthdate) {
-    acc.profile.ageStage = stageForPlayer(
-      args.school ?? acc.profile.school,
-      args.birthdate,
-      new Date(),
-    ).id;
+    acc.profile.ageStage = stageForProfile({
+      school: args.school ?? acc.profile.school,
+      birthdate: args.birthdate,
+      grade: acc.profile.grade,
+    }).id;
     acc.profile.birthdate = "";
   }
   if (args.school !== undefined) {
@@ -7161,12 +7435,7 @@ export async function updateStudentProfileByAdmin(args: {
   }
 
   // Validate stage restrictions
-  const resolvedStageId = stageForPlayer(
-    acc.profile.school,
-    acc.profile.birthdate,
-    new Date(),
-    acc.profile.ageStage,
-  ).id;
+  const resolvedStageId = stageForProfile(acc.profile).id;
   if (resolvedStageId === "etapa_3") {
     if (isOfficialSemedSchool(acc.profile.school)) {
       acc.profile.school = "Nenhuma";
@@ -8064,7 +8333,7 @@ export async function playfabRecordMatch(args: {
     if (!session.sessionTicket.startsWith("admin-")) {
       const sSlug = schoolSlug(acc.profile.school);
       const sId = cfg.seasonId;
-      const playerStage = stageForPlayer(acc.profile.school, acc.profile.birthdate, new Date(), acc.profile.ageStage);
+      const playerStage = stageForProfile(acc.profile);
       const bestGameScore = Math.max(
         safeScore,
         ...acc.stats.filter((s) => s.game_id === args.gameId).map((s) => s.best_score),
@@ -8196,7 +8465,7 @@ function buildLeaderboardFromLocal(
   const seenPlayers = new Set<string>();
   const localAccounts: StoredAccount[] = [];
   for (const rawAcc of Object.values(reg)) {
-    const aligned = ensurePlayerSeasonAligned(rawAcc, cfg);
+    const aligned = ensurePlayerSeasonAlignedReadOnly(rawAcc, cfg);
     const dedupKey = (aligned.profile.nickNormalized || aligned.profile.id || "").toLowerCase();
     if (!dedupKey || seenPlayers.has(dedupKey)) continue;
     seenPlayers.add(dedupKey);
@@ -8213,7 +8482,7 @@ function buildLeaderboardFromLocal(
     if (!matchesRankingCategory(p, filter.stage)) continue;
     if (filter.kind === "school" && p.school !== filter.school) continue;
 
-    const stInfo = stageForPlayer(p.school, p.birthdate, new Date(), p.ageStage);
+    const stInfo = stageForProfile(p);
     const pAge = p.birthdate ? ageFrom(p.birthdate) : stInfo.minAge;
     const pfStatVal =
       (p.playfabId ? playfabStatByPlayer.get(p.playfabId) : undefined) ??
@@ -8511,7 +8780,7 @@ export function getSchoolStandings(stage?: RankingFilterCategory): {
   const seenSchoolPlayers = new Set<string>();
   const accounts: StoredAccount[] = [];
   for (const rawAcc of Object.values(reg)) {
-    const aligned = ensurePlayerSeasonAligned(rawAcc, cfg);
+    const aligned = ensurePlayerSeasonAlignedReadOnly(rawAcc, cfg);
     const dedupKey = (aligned.profile.nickNormalized || aligned.profile.id || "").toLowerCase();
     if (!dedupKey || seenSchoolPlayers.has(dedupKey) || aligned.profile.deletedAt) continue;
     if (stage && !matchesRankingCategory(aligned.profile, stage)) continue;
@@ -8544,7 +8813,7 @@ export function getAllRegisteredPlayers(includeDeleted = false): PlayerProfile[]
   const list: PlayerProfile[] = [];
 
   for (const rawAcc of Object.values(reg)) {
-    const alignedAcc = ensurePlayerSeasonAligned(rawAcc, cfg);
+    const alignedAcc = ensurePlayerSeasonAlignedReadOnly(rawAcc, cfg);
     const lastKnownActivityAt = computeAccountLastKnownActivityIso(alignedAcc.profile, alignedAcc.stats);
     const p = lastKnownActivityAt && lastKnownActivityAt !== alignedAcc.profile.lastKnownActivityAt
       ? { ...alignedAcc.profile, lastKnownActivityAt }
@@ -8572,7 +8841,7 @@ export function getTrashPlayers(): PlayerProfile[] {
 
   for (const rawAcc of Object.values(reg)) {
     if (!rawAcc?.profile?.deletedAt) continue;
-    const p = ensurePlayerSeasonAligned(rawAcc, cfg).profile;
+    const p = ensurePlayerSeasonAlignedReadOnly(rawAcc, cfg).profile;
     if (!p.deletedAt) continue;
     const ident = (p.nickNormalized || p.nick || p.id).toLowerCase().trim();
     if (seen.has(ident)) continue;
@@ -8765,7 +9034,7 @@ export async function restoreStudentFromTrash(
  */
 export async function permanentlyDeleteStudent(
   playerId: string,
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; cloudError?: string }> {
   const reg = loadRegistry();
   const targetAcc =
     reg[playerId] ||
@@ -8829,6 +9098,7 @@ export async function permanentlyDeleteStudent(
   }
 
   // 7. DELETA DEFINITIVAMENTE A CHAVE DO ROSTER NA NUVEM PLAYFAB E DISPARA PURGE LGPD NO SERVIDOR
+  let cloudError: string | undefined;
   if (isPlayFabConfigured()) {
     try {
       const adminTicket = await getAdminPlayFabTicket();
@@ -8836,7 +9106,7 @@ export async function permanentlyDeleteStudent(
       if (ticket) {
         const keysToRemove = [getStudentRosterCloudKey(pNorm)];
         if (pId && pId !== pNorm) keysToRemove.push(`stu_${pId}`);
-        await callPlayFabClient(
+        const removeRes = await callPlayFabClient(
           "UpdateSharedGroupData",
           {
             SharedGroupId: ROSTER_SHARED_GROUP_ID,
@@ -8844,34 +9114,49 @@ export async function permanentlyDeleteStudent(
           },
           ticket,
         );
+        if (removeRes.error) cloudError = removeRes.error;
       }
       if (adminTicket && !adminTicket.startsWith("admin-")) {
-        await purgeStudentViaCloudScript(
+        const purgeRes = await purgeStudentViaCloudScript(
           callPlayFabClient,
           {
             targetPlayFabId: targetAcc.profile.playfabId ?? null,
             studentId: pId,
             nickNormalized: pNorm,
+            nick: pNick,
             rankedSeasonId: loadAdminConfig().rankedSeasonId ?? 1,
           },
           adminTicket,
         );
+        if (purgeRes && purgeRes.ok === false && purgeRes.error) {
+          cloudError = cloudError ?? purgeRes.error;
+        }
       }
-    } catch {
-      /* ignore cloud error */
+    } catch (err) {
+      cloudError = err instanceof Error ? err.message : "Erro ao remover aluno da nuvem.";
     }
   }
 
-  return { success: true };
+  return { success: true, ...(cloudError ? { cloudError } : {}) };
 }
 
 /**
  * Empties all student profiles currently in the recycle bin permanently.
  */
-export async function emptyStudentTrash(): Promise<{ success: boolean; count: number }> {
+export async function emptyStudentTrash(): Promise<{
+  success: boolean;
+  count: number;
+  cloudError?: string;
+}> {
   const reg = loadRegistry();
   let count = 0;
   const keysToRemoveFromCloud: string[] = [];
+  const purgedTargets: Array<{
+    targetPlayFabId: string | null;
+    studentId: string;
+    nickNormalized: string;
+    nick: string;
+  }> = [];
 
   for (const [k, acc] of Object.entries(reg)) {
     if (acc?.profile?.deletedAt && !acc.profile.isAdmin && !isSpecialAdminAccount(acc.profile)) {
@@ -8885,6 +9170,12 @@ export async function emptyStudentTrash(): Promise<{ success: boolean; count: nu
 
       keysToRemoveFromCloud.push(getStudentRosterCloudKey(pNorm));
       if (pId && pId !== pNorm) keysToRemoveFromCloud.push(`stu_${pId}`);
+      purgedTargets.push({
+        targetPlayFabId: acc.profile.playfabId ?? null,
+        studentId: pId,
+        nickNormalized: pNorm,
+        nick: pNick,
+      });
 
       try {
         removePlayerFromGameRecords(pId, pNick);
@@ -8909,28 +9200,55 @@ export async function emptyStudentTrash(): Promise<{ success: boolean; count: nu
 
   if (count > 0) {
     saveRegistry(reg);
-  invalidatePioneersCache();
+    invalidatePioneersCache();
   }
 
+  let cloudError: string | undefined;
   if (isPlayFabConfigured() && keysToRemoveFromCloud.length > 0) {
     try {
-      const ticket = (await getAdminPlayFabTicket()) ?? loadStoredSession()?.sessionTicket;
+      const adminTicket = await getAdminPlayFabTicket();
+      const ticket = adminTicket ?? loadStoredSession()?.sessionTicket;
       if (ticket) {
-        await callPlayFabClient(
-          "UpdateSharedGroupData",
-          {
-            SharedGroupId: ROSTER_SHARED_GROUP_ID,
-            KeysToRemove: Array.from(new Set(keysToRemoveFromCloud)),
-          },
-          ticket,
-        );
+        const uniqueKeys = Array.from(new Set(keysToRemoveFromCloud));
+        for (const batch of splitIntoPlayFabKeyBatches(uniqueKeys, 10)) {
+          const removeRes = await callPlayFabClient(
+            "UpdateSharedGroupData",
+            {
+              SharedGroupId: ROSTER_SHARED_GROUP_ID,
+              KeysToRemove: batch,
+            },
+            ticket,
+          );
+          if (removeRes.error && !cloudError) {
+            cloudError = removeRes.error;
+          }
+        }
       }
-    } catch {
-      /* ignore cloud error */
+      if (adminTicket && !adminTicket.startsWith("admin-")) {
+        const rankedSeasonId = loadAdminConfig().rankedSeasonId ?? 1;
+        for (const t of purgedTargets) {
+          const purgeRes = await purgeStudentViaCloudScript(
+            callPlayFabClient,
+            {
+              targetPlayFabId: t.targetPlayFabId,
+              studentId: t.studentId,
+              nickNormalized: t.nickNormalized,
+              nick: t.nick,
+              rankedSeasonId,
+            },
+            adminTicket,
+          );
+          if (purgeRes && purgeRes.ok === false && purgeRes.error && !cloudError) {
+            cloudError = purgeRes.error;
+          }
+        }
+      }
+    } catch (err) {
+      cloudError = err instanceof Error ? err.message : "Erro ao esvaziar lixeira na nuvem.";
     }
   }
 
-  return { success: true, count };
+  return { success: true, count, ...(cloudError ? { cloudError } : {}) };
 }
 
 /**
@@ -9366,31 +9684,30 @@ export async function deductPaidTournamentPoints(
   }
 
   const newPoints = currentPoints - safeCost;
-  let paidLedgerEntry: ScoreLedgerEntry | null = null;
-  try {
-    paidLedgerEntry = recordScoreLedgerEntry({
-      playerId: acc.profile.id || acc.profile.nickNormalized || acc.profile.nick,
-      playerNick: acc.profile.nick,
-      type: "tournament_pts",
-      source: "torneio_semanal",
-      amount: -safeCost,
-      balanceAfter: newPoints,
-      reason: `Entrada Extra Paga na Ranqueada (-${safeCost} pts)`,
-      metadata: { mode: "torneio_semanal" },
-    });
-  } catch {
-    /* ignore */
-  }
+  const paidLedgerDraft: ScoreLedgerEntry = {
+    id: `led_rnk_paid_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    playerId: acc.profile.id || acc.profile.nickNormalized || acc.profile.nick,
+    playerNick: acc.profile.nick,
+    type: "tournament_pts",
+    source: "torneio_semanal",
+    amount: -safeCost,
+    balanceAfter: newPoints,
+    reason: `Entrada Extra Paga na Ranqueada (-${safeCost} pts)`,
+    timestamp: new Date().toISOString(),
+    metadata: { mode: "torneio_semanal" },
+  };
   const nextAcc: StoredAccount = {
     ...acc,
     profile: {
       ...acc.profile,
       tournamentPoints: newPoints,
+      tournamentPointsSpentSeason:
+        Math.max(0, Math.floor(acc.profile.tournamentPointsSpentSeason ?? 0)) + safeCost,
       tournamentRankId: getTournamentRank(newPoints).currentRank.id,
       dailyXpDate: todayKey,
       dailyTournamentEntries: usedToday,
       scoreLedger: mergePlayerScoreLedgerEntries(
-        [acc.profile.scoreLedger, paidLedgerEntry ? [paidLedgerEntry] : []],
+        [acc.profile.scoreLedger, [paidLedgerDraft]],
         80,
       ),
     },
@@ -9427,6 +9744,21 @@ export async function deductPaidTournamentPoints(
             : "Sem conexão com o servidor. Tente novamente.",
       };
     }
+  }
+
+  try {
+    recordScoreLedgerEntry({
+      playerId: paidLedgerDraft.playerId,
+      playerNick: paidLedgerDraft.playerNick,
+      type: paidLedgerDraft.type,
+      source: paidLedgerDraft.source,
+      amount: paidLedgerDraft.amount,
+      balanceAfter: paidLedgerDraft.balanceAfter,
+      reason: paidLedgerDraft.reason,
+      metadata: paidLedgerDraft.metadata,
+    });
+  } catch {
+    /* ignore */
   }
 
   const freshReg = loadRegistry();
@@ -9501,7 +9833,7 @@ export async function playfabCompleteInitialSchoolSetup(args: {
   }
 
   const p = acc.profile;
-  const resolvedStage = stageForPlayer(p.school, p.birthdate, new Date(), p.ageStage).id;
+  const resolvedStage = stageForProfile(p).id;
   const isOver15 = resolvedStage === "etapa_3";
   const isOlderEtapa1 = resolvedStage === "etapa_2";
 
@@ -9571,6 +9903,7 @@ export async function playfabRequestTurmaChange(
   saveRegistry(reg);
   invalidatePioneersCache();
   syncLocalBrowserFromAccount(acc);
+  await pushProfileToPlayFab(acc, session.sessionTicket);
 
   createTurmaChangeRequest({
     playerId: acc.profile.id,
@@ -9654,7 +9987,7 @@ export function getPlayerPublicProfile(identifier: string): PlayerProfile | null
       pNick === cleanStripped ||
       pNick.replace(/[^a-z0-9_]/g, "") === cleanStripped
     ) {
-      const aligned = ensurePlayerSeasonAligned(acc, cfg);
+      const aligned = ensurePlayerSeasonAlignedReadOnly(acc, cfg);
       const lastKnownActivityAt = computeAccountLastKnownActivityIso(aligned.profile, aligned.stats);
       return lastKnownActivityAt && lastKnownActivityAt !== aligned.profile.lastKnownActivityAt
         ? { ...aligned.profile, lastKnownActivityAt }
@@ -10061,15 +10394,19 @@ export async function syncSinglePlayerFromPlayFab(identifier: string): Promise<P
           udProfileLastUpdated,
         );
 
+        const mergedBaseProfile: PlayerProfile = localIsNewer
+          ? { ...cloudProfile, ...existing.profile }
+          : { ...existing.profile, ...cloudProfile };
+
         reg[targetKey] = ensurePlayerSeasonAligned(
           {
             ...existing,
             updatedAt: localIsNewer ? existing.updatedAt : (cloudUpdatedRaw ?? existing.updatedAt),
             stats: mergedStats,
             profile: {
-              ...existing.profile,
-              ...cloudProfile,
+              ...mergedBaseProfile,
               id: existing.profile.id,
+              nick: mergedBaseProfile.nick || existing.profile.nick,
               playfabId: cloudProfile.playfabId || existing.profile.playfabId,
               xp: Math.max(existing.profile.xp ?? 0, cloudProfile.xp ?? 0),
               seasonXp: Math.max(existing.profile.seasonXp ?? 0, cloudProfile.seasonXp ?? 0),
@@ -10319,6 +10656,23 @@ export async function syncSinglePlayerFromPlayFab(identifier: string): Promise<P
                   ? cloudProfile.equippedAuraId
                   : existing.profile.equippedAuraId,
               unlockedMedals: Array.from(mergedMedals.values()),
+              activeSessionId: (() => {
+                if (!existing.profile.activeSessionId) return cloudProfile.activeSessionId;
+                if (!cloudProfile.activeSessionId) return existing.profile.activeSessionId;
+                const localActTs = existing.profile.activeSessionUpdatedAt
+                  ? Date.parse(existing.profile.activeSessionUpdatedAt)
+                  : 0;
+                const cloudActTs = cloudProfile.activeSessionUpdatedAt
+                  ? Date.parse(cloudProfile.activeSessionUpdatedAt)
+                  : 0;
+                if (
+                  Number.isFinite(cloudActTs) &&
+                  cloudActTs > (Number.isFinite(localActTs) ? localActTs : 0)
+                ) {
+                  return cloudProfile.activeSessionId;
+                }
+                return existing.profile.activeSessionId;
+              })(),
               activeSessionUpdatedAt: mergedActiveSessionUpdatedAt,
               lastKnownActivityAt: mergedLastKnownActivityAt,
               stats: mergedStats,
@@ -11055,16 +11409,27 @@ export async function runGlobalStudentsIntegrityAudit(
                 /* ignore malformed Standings */
               }
             }
-            if (keysToRemove.length > 0 || Object.keys(dataUpdates).length > 0) {
+            if (Object.keys(dataUpdates).length > 0) {
               await callPlayFabClient(
                 "UpdateSharedGroupData",
                 {
                   SharedGroupId: tourSeasonGroupId,
-                  ...(Object.keys(dataUpdates).length > 0 ? { Data: dataUpdates } : {}),
-                  ...(keysToRemove.length > 0 ? { KeysToRemove: keysToRemove } : {}),
+                  Data: dataUpdates,
                 },
                 ticket,
               );
+            }
+            if (keysToRemove.length > 0) {
+              for (const batch of splitIntoPlayFabKeyBatches(keysToRemove, 10)) {
+                await callPlayFabClient(
+                  "UpdateSharedGroupData",
+                  {
+                    SharedGroupId: tourSeasonGroupId,
+                    KeysToRemove: batch,
+                  },
+                  ticket,
+                );
+              }
             }
           }
         }
@@ -11411,7 +11776,7 @@ export async function recoverLostRankedPointsFromCloud(options?: {
 
     cloudRosterUpdates[getStudentRosterCloudKey(p)] = buildStudentRosterCloudEntry(updatedAcc, cfg);
 
-    const pStage = stageForPlayer(p.school, p.birthdate, nowDate, p.ageStage);
+    const pStage = stageForProfile(p, nowDate);
     const existingRec = getTournamentStoreRecord(p.id, p.nick);
     recordsToPushToTournament.push({
       playerId: slug,
@@ -11738,12 +12103,7 @@ export async function playfabSaveDungeonProfileUpdate(
         const cfg = loadAdminConfig();
         const sSlug = schoolSlug(nextAcc.profile.school);
         const sId = cfg.seasonId;
-        const playerStage = stageForPlayer(
-          nextAcc.profile.school,
-          nextAcc.profile.birthdate,
-          authNow,
-          nextAcc.profile.ageStage,
-        );
+        const playerStage = stageForProfile(nextAcc.profile, authNow);
         const medalsTotal = (nextAcc.profile.unlockedMedals ?? []).reduce(
           (sum, m) => sum + (m.count ?? 1),
           0,
@@ -11815,7 +12175,7 @@ function buildStudentRosterCloudEntry(
     school: p.school,
     grade: p.grade,
     turma: p.turma ?? null,
-    ageStage: p.ageStage ?? stageForPlayer(p.school, p.birthdate, new Date()).id,
+    ageStage: p.ageStage ?? stageForProfile(p).id,
     xp: p.xp,
     seasonXp: p.seasonXp,
     level: p.level,
@@ -12025,15 +12385,7 @@ export function formatUtcMsToOfficialDateKey(utcMs: number): string {
 }
 
 export function createOfficialWallDateFromUtcMs(utcMs: number): Date {
-  const shifted = new Date(utcMs + COARI_OFFSET_MS);
-  return new Date(
-    shifted.getUTCFullYear(),
-    shifted.getUTCMonth(),
-    shifted.getUTCDate(),
-    shifted.getUTCHours(),
-    shifted.getUTCMinutes(),
-    shifted.getUTCSeconds(),
-  );
+  return new Date(utcMs);
 }
 
 export function __setPlayFabServerClockOffsetForTests(offsetMs: number | null): void {
@@ -12041,20 +12393,11 @@ export function __setPlayFabServerClockOffsetForTests(offsetMs: number | null): 
 }
 
 export function getAuthoritativeNow(): Date {
-  const serverUtcMs = getCalibratedServerUtcMs();
-  if (serverUtcMs !== null) {
-    return createOfficialWallDateFromUtcMs(serverUtcMs);
-  }
-  return new Date();
+  return getOfficialNow();
 }
 
 export function getAuthoritativeDateKey(now?: Date): string {
-  if (now) return getLocalDateKey(now);
-  const serverUtcMs = getCalibratedServerUtcMs();
-  if (serverUtcMs !== null) {
-    return formatUtcMsToOfficialDateKey(serverUtcMs);
-  }
-  return getLocalDateKey();
+  return getCoariDateKey(now);
 }
 
 /**
@@ -12089,6 +12432,12 @@ export async function syncPlayFabServerClock(
     },
     { force, ttlMs: SERVER_CLOCK_SYNC_TTL_MS },
   );
+}
+
+if (typeof window !== "undefined") {
+  registerOfficialClockWakeHandler(() => {
+    void syncPlayFabServerClock(true);
+  });
 }
 
 const inFlightRoutineClaims = new Set<string>();
@@ -12175,7 +12524,7 @@ export async function claimCurrentPlayerDailyReward(): Promise<ClaimDailyRewardR
       streakBonusCoins: 0,
     };
   }
-  const lockKey = `daily_reward:${session.playerId}`;
+  const lockKey = `player_routine:${session.playerId}`;
   if (inFlightRoutineClaims.has(lockKey)) {
     return {
       ok: false,
@@ -12268,7 +12617,7 @@ export async function claimCurrentPlayerDailyReward(): Promise<ClaimDailyRewardR
         };
       }
       authoritativeTodayKey = formatUtcMsToOfficialDateKey(serverUtcMs);
-      authoritativeNow = createOfficialWallDateFromUtcMs(serverUtcMs);
+      authoritativeNow = new Date(serverUtcMs);
       if (!isSpecialAdminAccount(initialAcc.profile)) {
         await reconcileCurrentPlayerFromCloudRoster(true);
       }
@@ -12350,7 +12699,7 @@ export async function claimCurrentPlayerDailyMission(
       coinsAwarded: 0,
     };
   }
-  const lockKey = `daily_mission:${session.playerId}:${missionId}`;
+  const lockKey = `player_routine:${session.playerId}`;
   if (inFlightRoutineClaims.has(lockKey)) {
     return { ok: false, error: "Resgate já em andamento. Aguarde um instante.", missionId, pointsAwarded: 0, xpAwarded: 0, coinsAwarded: 0 };
   }
@@ -12394,7 +12743,7 @@ export async function claimCurrentPlayerDailyMission(
         };
       }
       authoritativeDateKey = formatUtcMsToOfficialDateKey(serverUtcMs);
-      authoritativeNow = createOfficialWallDateFromUtcMs(serverUtcMs);
+      authoritativeNow = new Date(serverUtcMs);
     }
 
     const liveReg = loadRegistry();
@@ -12464,7 +12813,7 @@ export async function claimCurrentPlayerWeeklyMission(
       coinsAwarded: 0,
     };
   }
-  const lockKey = `weekly_mission:${session.playerId}:${missionId}`;
+  const lockKey = `player_routine:${session.playerId}`;
   if (inFlightRoutineClaims.has(lockKey)) {
     return { ok: false, error: "Resgate já em andamento. Aguarde um instante.", missionId, pointsAwarded: 0, xpAwarded: 0, coinsAwarded: 0 };
   }
@@ -12506,7 +12855,7 @@ export async function claimCurrentPlayerWeeklyMission(
           coinsAwarded: 0,
         };
       }
-      authoritativeNow = createOfficialWallDateFromUtcMs(serverUtcMs);
+      authoritativeNow = new Date(serverUtcMs);
     }
 
     const liveReg = loadRegistry();

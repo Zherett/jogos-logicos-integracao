@@ -1,5 +1,5 @@
 import type { GameId } from "./game-storage.ts";
-import { nickSlug, stageForPlayer, type AgeStageId } from "./player-profile.ts";
+import { nickSlug, stageForProfile, type AgeStageId } from "./player-profile.ts";
 import { formatCoariDateBR, getOfficialNow } from "./official-time.ts";
 import { safeLocalStorageSet } from "./storage-guard.ts";
 import {
@@ -19,16 +19,16 @@ export const MAX_LEGIT_LOGIC_SCORE = 480;
 
 export const MAX_ALLOWED_RECORD_SCORE_BY_GAME: Record<GameId, number> = {
   logica: 480,
-  porcentagem: 600,
-  completar: 600,
-  rpg: 1000,
+  porcentagem: 900,
+  completar: 900,
+  rpg: 3000,
   formas: 1000,
   memoria: 1000,
   variaveis: 1000,
   cartesiano: 1000,
   minado: 1500,
   robogrid: 1500,
-  spacequest: 2500,
+  spacequest: 3000,
 };
 
 export function isRecordScoreAllowed(gameId: GameId, score: number): boolean {
@@ -375,7 +375,7 @@ export function seedRecordsFromRegistry(): AllGameRecords {
   for (const acc of Object.values(reg)) {
     if (!acc.profile || !acc.stats || acc.profile.deletedAt) continue;
     const p = acc.profile;
-    const stage = stageForPlayer(p.school, p.birthdate, getOfficialNow(), p.ageStage).id;
+    const stage = stageForProfile(p, getOfficialNow()).id;
 
     for (const s of acc.stats) {
       if (!s.game_id || (s.best_score ?? 0) <= 0 || !isRecordScoreAllowed(s.game_id, s.best_score)) continue;
@@ -511,13 +511,13 @@ export async function syncGameRecordsWithPlayFab(
       return store;
     }
 
-    const json = (await getRes.json()) as {
+    const json = (await getRes.json().catch(() => null)) as {
       code?: number;
       error?: string;
       data?: { Data?: Record<string, { Value: string }> };
-    };
+    } | null;
 
-    if (json.error || (typeof json.code === "number" && json.code !== 200)) {
+    if (!json || typeof json !== "object" || json.error || (typeof json.code === "number" && json.code !== 200)) {
       return store;
     }
 

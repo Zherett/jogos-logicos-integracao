@@ -135,7 +135,10 @@ export function CompleteLogicGame({ onExit, onStatsChange, isRanked }: Props) {
     setPhase("setup");
   }
 
-  const sessionEnd = useSessionEnd(team, backToSetup);
+  const sessionEnd = useSessionEnd(team, backToSetup, () => {
+    clearAll();
+    setRunning(false);
+  });
 
   function submit() {
     if (lockRef.current || !running || !question) return;
@@ -301,10 +304,18 @@ export function CompleteLogicGame({ onExit, onStatsChange, isRanked }: Props) {
                   <button
                     key={i}
                     type="button"
+                    disabled={!!feedback}
                     aria-label="Espaço do operador"
                     onDragOver={(e) => e.preventDefault()}
-                    onDrop={(e) => { e.preventDefault(); const v = e.dataTransfer.getData("text/plain"); if (v) setOpVal(v); }}
-                    onClick={() => setOpVal(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (feedback) return;
+                      const v = e.dataTransfer.getData("text/plain");
+                      if (v) setOpVal(v);
+                    }}
+                    onClick={() => {
+                      if (!feedback) setOpVal(null);
+                    }}
                     className={`min-w-16 sm:min-w-20 rounded-xl border-2 px-3 py-1 ${opVal ? "border-primary bg-primary text-primary-foreground" : "border-dashed border-primary/60 bg-background text-muted-foreground"}`}
                   >
                     {opVal ?? "?"}

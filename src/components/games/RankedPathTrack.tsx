@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Award, Check, Coins, Gift, Lock, Package, Sparkles, Star, Trophy, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { RankedMilestoneReward } from "@/lib/game-codes";
@@ -73,6 +73,7 @@ export function RankedPathTrack({
 }: RankedPathTrackProps) {
   const [selectedRankId, setSelectedRankId] = useState<TournamentRankId | null>(null);
   const [claiming, setClaiming] = useState(false);
+  const claimingRef = useRef(false);
   const [savingAdmin, setSavingAdmin] = useState(false);
 
   // Admin editor local state
@@ -356,11 +357,13 @@ export function RankedPathTrack({
                       size="sm"
                       disabled={claiming}
                       onClick={async () => {
-                        if (!onClaimReward) return;
+                        if (!onClaimReward || claiming || claimingRef.current) return;
+                        claimingRef.current = true;
                         setClaiming(true);
                         try {
                           await onClaimReward(selectedRank.id, selectedReward);
                         } finally {
+                          claimingRef.current = false;
                           setClaiming(false);
                         }
                       }}

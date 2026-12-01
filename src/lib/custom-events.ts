@@ -1,4 +1,11 @@
 import { GAME_NAMES, type GameId } from "./game-storage.ts";
+import {
+  formatCoariDateBR,
+  getCoariDateKey,
+  getCoariTimeParts,
+  getOfficialNow,
+  makeCoariDate,
+} from "./official-time.ts";
 import { safeLocalStorageSet } from "./storage-guard.ts";
 
 export type EventBonusType = "dobro_xp" | "xp_1_5x" | "aumentar_limite_diario" | "personalizado";
@@ -93,7 +100,7 @@ export function saveSpecialEvents(events: SpecialEvent[]): void {
   }
 }
 
-export function isEventActive(event: SpecialEvent, now = new Date()): boolean {
+export function isEventActive(event: SpecialEvent, now = getOfficialNow()): boolean {
   if (!event.active) return false;
   const start = new Date(event.startsAt);
   const end = new Date(event.endsAt);
@@ -103,7 +110,7 @@ export function isEventActive(event: SpecialEvent, now = new Date()): boolean {
 
 export function getActiveSpecialEvents(
   events = loadSpecialEvents(),
-  now = new Date(),
+  now = getOfficialNow(),
 ): SpecialEvent[] {
   return events.filter((e) => isEventActive(e, now));
 }
@@ -127,39 +134,13 @@ export function getEventLinkedMedalIds(ev: {
   return ids;
 }
 
-const COARI_OFFSET_MS = -4 * 60 * 60 * 1000;
-
-function getCoariDateParts(date: Date): {
-  year: number;
-  month: number; // 0..11
-  day: number;
-  dayOfWeek: number;
-  hours: number;
-  minutes: number;
-} {
-  const shifted = new Date(date.getTime() + COARI_OFFSET_MS);
-  return {
-    year: shifted.getUTCFullYear(),
-    month: shifted.getUTCMonth(),
-    day: shifted.getUTCDate(),
-    dayOfWeek: shifted.getUTCDay(),
-    hours: shifted.getUTCHours(),
-    minutes: shifted.getUTCMinutes(),
-  };
-}
-
-function getCoariDateKey(date = new Date()): string {
-  const { year, month, day } = getCoariDateParts(date);
-  return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-}
-
 /**
  * Retorna a chave de ciclo do evento para controle de progresso estritamente durante aquela edição.
  * Se o evento for pontual, a chave é o startsAt. Se for recorrente, a chave é o dia YYYY-MM-DD em Coari (UTC-4).
  */
 export function getEventCycleKey(
   ev: { id: string; startsAt?: string },
-  now = new Date(),
+  now = getOfficialNow(),
 ): string {
   if (ev.startsAt) {
     return `${ev.id}_${ev.startsAt}`;
@@ -204,7 +185,7 @@ export function getActiveEventBonuses(
   baseDailyCap = 1000,
   baseMatchCap = 20,
   activeEvents?: SpecialEvent[],
-  now = new Date(),
+  now = getOfficialNow(),
   recurringEvents?: RecurringEvent[],
   isRankedMatch = false,
   isX1Match = false,
@@ -308,7 +289,7 @@ export function getActiveEventBonuses(
 export function calculateCumulativeActiveBonuses(
   activeEvents?: SpecialEvent[],
   recurringEvents?: RecurringEvent[],
-  now = new Date(),
+  now = getOfficialNow(),
 ): CumulativeActiveBonuses {
   const resolvedSpecial = activeEvents ?? getActiveSpecialEvents(undefined, now);
   const resolvedRecurring = recurringEvents ?? getActiveRecurringEvents(undefined, now);
@@ -348,7 +329,7 @@ export function calculateCumulativeActiveBonuses(
 export function calculateEventXpMultiplier(
   gameId: GameId,
   activeEvents = getActiveSpecialEvents(),
-  now = new Date(),
+  now = getOfficialNow(),
 ): { multiplier: number; eventName?: string } {
   const bonuses = getActiveEventBonuses(gameId, 1000, 20, activeEvents, now);
   return {
@@ -363,12 +344,12 @@ export function calculateEventXpMultiplier(
 export function getEffectiveDailyXpCap(
   baseCap = 1000,
   activeEvents = getActiveSpecialEvents(),
-  now = new Date(),
+  now = getOfficialNow(),
 ): number {
   return getActiveEventBonuses("todos" as GameId, baseCap, 20, activeEvents, now).dailyXpCap;
 }
 
-export function formatEventRemainingTime(endsAt: string, now = new Date()): string {
+export function formatEventRemainingTime(endsAt: string, now = getOfficialNow()): string {
   const end = new Date(endsAt);
   const diffMs = end.getTime() - now.getTime();
   if (diffMs <= 0) return "Encerrado";
@@ -404,27 +385,19 @@ export function formatDateOnlyBR(dateStr: string): string {
   }
   const d = new Date(clean);
   if (!Number.isNaN(d.getTime())) {
-    const day = String(d.getDate()).padStart(2, "0");
-    const month = String(d.getMonth() + 1).padStart(2, "0");
-    const year = d.getFullYear();
-    return `${day}/${month}/${year}`;
+    return formatCoariDateBR(d);
   }
   return dateStr;
 }
 
 /**
- * Converte timestamp ISO para o formato brasileiro DD/MM/AAAA às HH:mm.
+ * Converte timestamp ISO para o formato brasileiro DD/MM/AAAA às HH:mm (Coari UTC-4).
  */
 export function formatDateTimeBR(dateStr: string): string {
   if (!dateStr) return "";
   const d = new Date(dateStr);
   if (Number.isNaN(d.getTime())) return formatDateOnlyBR(dateStr);
-  const day = String(d.getDate()).padStart(2, "0");
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const year = d.getFullYear();
-  const hours = String(d.getHours()).padStart(2, "0");
-  const minutes = String(d.getMinutes()).padStart(2, "0");
-  return `${day}/${month}/${year} às ${hours}:${minutes}`;
+  return formatCoariDateBR(d, { includeTime: true });
 }
 
 export function createSpecialEvent(args: {
@@ -448,7 +421,7 @@ export function createSpecialEvent(args: {
   rewards?: EventRewardConfig[];
   now?: Date;
 }): SpecialEvent {
-  const now = args.now ?? new Date();
+  const now = args.now ?? getOfficialNow();
   const resolvedStartsAt = args.startsAt
     ? new Date(args.startsAt).toISOString()
     : now.toISOString();
@@ -606,9 +579,9 @@ export function saveRecurringEvents(events: RecurringEvent[]): void {
   }
 }
 
-export function isRecurringEventActive(event: RecurringEvent, now = new Date()): boolean {
+export function isRecurringEventActive(event: RecurringEvent, now = getOfficialNow()): boolean {
   if (!event.active) return false;
-  const coari = getCoariDateParts(now);
+  const coari = getCoariTimeParts(now);
   const currentDay = coari.dayOfWeek;
   const todayDateStr = getCoariDateKey(now);
 
@@ -620,7 +593,7 @@ export function isRecurringEventActive(event: RecurringEvent, now = new Date()):
 
 export function getActiveRecurringEvents(
   events = loadRecurringEvents(),
-  now = new Date(),
+  now = getOfficialNow(),
 ): RecurringEvent[] {
   return events.filter((e) => isRecurringEventActive(e, now));
 }
@@ -643,7 +616,7 @@ export function createRecurringEvent(args: {
   rewards?: EventRewardConfig[];
   now?: Date;
 }): RecurringEvent {
-  const now = args.now ?? new Date();
+  const now = args.now ?? getOfficialNow();
   const finalLinkedIds = Array.isArray(args.linkedMedalIds)
     ? [...args.linkedMedalIds]
     : args.linkedMedalId
@@ -803,7 +776,7 @@ function buildEventBonusBadges(ev: {
 export function getAllActiveEvents(
   specialEvents = getActiveSpecialEvents(),
   recurringEvents = getActiveRecurringEvents(),
-  now = new Date(),
+  now = getOfficialNow(),
 ): ActiveEventDisplayItem[] {
   const items: ActiveEventDisplayItem[] = [];
 
@@ -833,10 +806,8 @@ export function getAllActiveEvents(
   }
 
   // 2. Eventos Recorrentes (RecurringEvent) — filtra inativos fora do dia Coari UTC-4
-  const coari = getCoariDateParts(now);
-  const endOfDay = new Date(
-    Date.UTC(coari.year, coari.month, coari.day, 23, 59, 59, 999) - COARI_OFFSET_MS,
-  );
+  const coari = getCoariTimeParts(now);
+  const endOfDay = makeCoariDate(coari.year, coari.month0, coari.day, 23, 59, 59, 999);
   const todayDateStr = getCoariDateKey(now);
 
   for (const ev of recurringEvents) {
@@ -893,7 +864,7 @@ export function findEventById(
 export function getEventActivationKey(
   event: { id: string; startsAt?: string },
   isRecurring: boolean,
-  now = new Date(),
+  now = getOfficialNow(),
 ): string {
   if (!isRecurring) {
     return `ev_${event.id}_${event.startsAt ?? "once"}`;

@@ -49,9 +49,8 @@ describe("Gerador de questões de Frações (fraction-content)", () => {
           seenId++;
           assert.ok(q.filled >= 1 && q.filled <= q.parts);
           assert.equal(q.answer, `${q.filled}/${q.parts}`);
-          const expectedOptionCount = Math.min(4, q.parts);
-          assert.equal(q.options.length, expectedOptionCount);
-          assert.equal(new Set(q.options).size, expectedOptionCount);
+          assert.equal(q.options.length, 4);
+          assert.equal(new Set(q.options).size, 4);
           assert.ok(q.options.includes(q.answer));
         }
       }

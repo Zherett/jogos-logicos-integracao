@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { RotateCcw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +22,8 @@ export function AdminTrashTab({
   onRefreshRoster,
   onFeedback,
 }: AdminTrashTabProps) {
+  const [busy, setBusy] = useState(false);
+
   return (
     <div className="space-y-4">
       <div className="rounded-2xl border border-destructive/30 bg-destructive/5 p-4 space-y-3">
@@ -40,19 +43,27 @@ export function AdminTrashTab({
             type="button"
             variant="destructive"
             size="sm"
-            disabled={trashPlayers.length === 0}
+            disabled={busy || trashPlayers.length === 0}
             onClick={async () => {
+              if (busy) return;
               if (
                 confirm(
                   `Tem certeza de que deseja esvaziar a lixeira e apagar DEFINITIVAMENTE todos os ${trashPlayers.length} aluno(s)? Esta ação é irreversível!`,
                 )
               ) {
-                const res = await emptyStudentTrash();
-                onFeedback(
-                  `Lixeira esvaziada: ${res.count} perfil(is) excluído(s) permanentemente.`,
-                );
-                onRefreshRoster();
-                void syncStudentRosterFromPlayFab().then(() => onRefreshRoster());
+                setBusy(true);
+                try {
+                  const res = await emptyStudentTrash();
+                  onFeedback(
+                    res.cloudError
+                      ? `⚠️ Lixeira esvaziada localmente (${res.count}), mas houve erro na nuvem: ${res.cloudError}`
+                      : `Lixeira esvaziada: ${res.count} perfil(is) excluído(s) permanentemente.`,
+                  );
+                  onRefreshRoster();
+                  void syncStudentRosterFromPlayFab().then(() => onRefreshRoster());
+                } finally {
+                  setBusy(false);
+                }
               }
             }}
             className="rounded-xl font-bold text-xs"
@@ -132,12 +143,21 @@ export function AdminTrashTab({
                     type="button"
                     size="sm"
                     variant="outline"
+                    disabled={busy}
                     onClick={async () => {
-                      const res = await restoreStudentFromTrash(st.id);
-                      if (res.success) {
-                        onFeedback(`Perfil de "${st.nick}" recuperado com sucesso!`);
-                        onRefreshRoster();
-                        void syncStudentRosterFromPlayFab().then(() => onRefreshRoster());
+                      if (busy) return;
+                      setBusy(true);
+                      try {
+                        const res = await restoreStudentFromTrash(st.id);
+                        if (res.success) {
+                          onFeedback(`Perfil de "${st.nick}" recuperado com sucesso!`);
+                          onRefreshRoster();
+                          void syncStudentRosterFromPlayFab().then(() => onRefreshRoster());
+                        } else {
+                          onFeedback(`⚠️ ${res.error ?? "Não foi possível recuperar o perfil."}`);
+                        }
+                      } finally {
+                        setBusy(false);
                       }
                     }}
                     className="rounded-xl border-emerald-500/40 text-emerald-600 hover:bg-emerald-500/10 font-bold text-xs h-8"
@@ -150,17 +170,30 @@ export function AdminTrashTab({
                     type="button"
                     size="sm"
                     variant="ghost"
+                    disabled={busy}
                     onClick={async () => {
+                      if (busy) return;
                       if (
                         confirm(
                           `Deseja apagar DEFINITIVAMENTE o perfil de "${st.nick}" agora? Esta ação não pode ser desfeita.`,
                         )
                       ) {
-                        const res = await permanentlyDeleteStudent(st.id);
-                        if (res.success) {
-                          onFeedback(`Perfil de "${st.nick}" excluído permanentemente.`);
-                          onRefreshRoster();
-                          void syncStudentRosterFromPlayFab().then(() => onRefreshRoster());
+                        setBusy(true);
+                        try {
+                          const res = await permanentlyDeleteStudent(st.id);
+                          if (res.success) {
+                            onFeedback(
+                              res.cloudError
+                                ? `⚠️ "${st.nick}" removido localmente, mas houve erro na nuvem: ${res.cloudError}`
+                                : `Perfil de "${st.nick}" excluído permanentemente.`,
+                            );
+                            onRefreshRoster();
+                            void syncStudentRosterFromPlayFab().then(() => onRefreshRoster());
+                          } else {
+                            onFeedback(`⚠️ ${res.error ?? "Não foi possível excluir o perfil."}`);
+                          }
+                        } finally {
+                          setBusy(false);
                         }
                       }
                     }}

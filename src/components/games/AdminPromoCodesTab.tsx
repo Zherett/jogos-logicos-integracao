@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import {
   KeyRound,
   Plus,
@@ -59,6 +59,10 @@ export function AdminPromoCodesTab() {
   const [searchFilter, setSearchFilter] = useState("");
   const [visibleLimit, setVisibleLimit] = useState<number>(100);
   const [syncing, setSyncing] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const generatingRef = useRef(false);
+  const deletingIdRef = useRef<string | null>(null);
   const [copiedBatch, setCopiedBatch] = useState(false);
   const [testRedeemOpen, setTestRedeemOpen] = useState(false);
 
@@ -87,15 +91,21 @@ export function AdminPromoCodesTab() {
   }
 
   async function handleGenerate() {
-    if (batchCount <= 0 || batchCount > 200) {
+    if (generatingRef.current) return;
+    const safeCount = Math.floor(Number(batchCount) || 0);
+    if (safeCount <= 0 || safeCount > 200) {
       flash("A quantidade deve estar entre 1 e 200 códigos por lote.");
       return;
     }
 
+    const safeXp = Math.max(0, Math.floor(Number(rewardXp) || 0));
+    const safePoints = Math.max(0, Math.floor(Number(rewardPoints) || 0));
+    const safeCoins = Math.max(0, Math.floor(Number(rewardCoins) || 0));
+
     let rewardItem: PromoRewardItemPayload | undefined;
     let chestNameLegacy: string | undefined;
     let chestQtyLegacy: number | undefined;
-    const safeQty = Math.max(1, Math.min(99, Math.floor(itemQuantity || 1)));
+    const safeQty = Math.max(1, Math.min(99, Math.floor(Number(itemQuantity) || 1)));
 
     if (itemCategory === "chest") {
       const found = availableChests.find((c) => c.id === selectedItemId) ?? availableChests[0];
@@ -111,46 +121,63 @@ export function AdminPromoCodesTab() {
       }
     }
 
-    const created = generatePromoCodesBatch({
-      count: batchCount,
-      pattern,
-      batchName,
-      allowMultiplePerStudent,
-      rewards: {
-        xp: rewardXp,
-        points: rewardPoints,
-        ...(rewardCoins > 0 ? { coins: rewardCoins } : {}),
-        chestName: chestNameLegacy,
-        chestQuantity: chestQtyLegacy,
-        rewardItem,
-      },
-      createdBy: "admin",
-    });
+    generatingRef.current = true;
+    setGenerating(true);
+    try {
+      const created = generatePromoCodesBatch({
+        count: safeCount,
+        pattern,
+        batchName,
+        allowMultiplePerStudent,
+        rewards: {
+          xp: safeXp,
+          points: safePoints,
+          ...(safeCoins > 0 ? { coins: safeCoins } : {}),
+          chestName: chestNameLegacy,
+          chestQuantity: chestQtyLegacy,
+          rewardItem,
+        },
+        createdBy: "admin",
+      });
 
-    const updated = loadLocalPromoCodes();
-    setCodes([...updated]);
-    const synced = await syncPromoCodesToPlayFab();
-    flash(
-      synced
-        ? `✅ Lote com ${created.length} códigos gerado e salvo na nuvem PlayFab!`
-        : `✅ Lote com ${created.length} códigos gerado localmente (PlayFab offline).`,
-    );
+      const updated = loadLocalPromoCodes();
+      setCodes([...updated]);
+      const synced = await syncPromoCodesToPlayFab();
+      flash(
+        synced
+          ? `✅ Lote com ${created.length} códigos gerado e salvo na nuvem PlayFab!`
+          : `✅ Lote com ${created.length} códigos gerado localmente (PlayFab offline).`,
+      );
+    } finally {
+      generatingRef.current = false;
+      setGenerating(false);
+    }
   }
 
   async function handleDeleteCode(id: string) {
-    const res = deletePromoCode(id);
-    const updated = loadLocalPromoCodes();
-    setCodes([...updated]);
-    const synced = await syncPromoCodesToPlayFab();
-    if (!synced) {
-      flash("⚠️ Código removido localmente, mas não foi possível sincronizar com a nuvem PlayFab.");
-      return;
+    if (deletingIdRef.current === id) return;
+    deletingIdRef.current = id;
+    setDeletingId(id);
+    try {
+      const res = deletePromoCode(id);
+      const updated = loadLocalPromoCodes();
+      setCodes([...updated]);
+      const synced = await syncPromoCodesToPlayFab();
+      if (!synced) {
+        flash("⚠️ Código removido localmente, mas não foi possível sincronizar com a nuvem PlayFab.");
+        return;
+      }
+      flash(
+        res.mode === "hard_deleted"
+          ? "🗑️ Código ativo excluído permanentemente (local e nuvem)."
+          : "👁️ Código resgatado arquivado/ocultado do painel com sucesso.",
+      );
+    } finally {
+      if (deletingIdRef.current === id) {
+        deletingIdRef.current = null;
+        setDeletingId(null);
+      }
     }
-    flash(
-      res.mode === "hard_deleted"
-        ? "🗑️ Código ativo excluído permanentemente (local e nuvem)."
-        : "👁️ Código resgatado arquivado/ocultado do painel com sucesso.",
-    );
   }
 
   async function handleRefreshCloud() {
@@ -485,10 +512,11 @@ export function AdminPromoCodesTab() {
           <div className="shrink-0 flex justify-end">
             <Button
               type="button"
+              disabled={generating}
               onClick={handleGenerate}
               className="rounded-xl h-9 px-4 text-xs font-display font-extrabold gap-2 bg-fuchsia-600 hover:bg-fuchsia-700 text-white shadow-md cursor-pointer"
             >
-              <Plus className="h-4 w-4" /> Gerar Lote de Códigos
+              <Plus className="h-4 w-4" /> {generating ? "Gerando..." : "Gerar Lote de Códigos"}
             </Button>
           </div>
         </div>
@@ -633,6 +661,7 @@ export function AdminPromoCodesTab() {
                         type="button"
                         variant="ghost"
                         size="sm"
+                        disabled={deletingId === item.id}
                         onClick={() => handleDeleteCode(item.id)}
                         className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
                         title={

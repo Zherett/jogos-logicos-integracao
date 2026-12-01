@@ -39,7 +39,15 @@ const INCLUDE_ORPHANS = args.has("--include-orphans");
 const AUTO_YES = args.has("--yes");
 
 const reportArgIdx = process.argv.indexOf("--report");
-const REPORT_PATH = reportArgIdx !== -1 ? process.argv[reportArgIdx + 1] : null;
+let REPORT_PATH = null;
+if (reportArgIdx !== -1) {
+  const candidate = process.argv[reportArgIdx + 1];
+  if (!candidate || candidate.startsWith("--")) {
+    console.error("Erro: especifique um caminho válido após --report (ex.: --report cleanup-report.json).");
+    process.exit(1);
+  }
+  REPORT_PATH = candidate;
+}
 
 if (!SECRET_KEY) {
   console.error("Erro: defina a variável de ambiente PLAYFAB_SECRET_KEY antes de executar.");
@@ -50,21 +58,36 @@ if (!SECRET_KEY) {
 const BASE_URL = `https://${TITLE_ID}.playfabapi.com`;
 
 async function callPlayFab(area, endpoint, body = {}) {
-  const res = await fetch(`${BASE_URL}/${area}/${endpoint}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-SecretKey": SECRET_KEY,
-    },
-    body: JSON.stringify(body),
-  });
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await fetch(`${BASE_URL}/${area}/${endpoint}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-SecretKey": SECRET_KEY,
+      },
+      body: JSON.stringify(body),
+    });
 
-  const json = await res.json().catch(() => null);
-  if (!res.ok || !json || json.code !== 200) {
-    const msg = json?.errorMessage || json?.error || `HTTP ${res.status}`;
-    throw new Error(`PlayFab ${area}/${endpoint} falhou: ${msg}`);
+    if (res.status === 429 && attempt + 1 < maxAttempts) {
+      const retryHeader = res.headers?.get?.("Retry-After");
+      const retrySec = Number(retryHeader);
+      const delayMs =
+        Number.isFinite(retrySec) && retrySec > 0
+          ? Math.min(15000, Math.round(retrySec * 1000))
+          : 1000 * (attempt + 1);
+      await sleep(delayMs);
+      continue;
+    }
+
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json || json.code !== 200) {
+      const msg = json?.errorMessage || json?.error || `HTTP ${res.status}`;
+      throw new Error(`PlayFab ${area}/${endpoint} falhou: ${msg}`);
+    }
+    return json.data;
   }
-  return json.data;
+  throw new Error(`PlayFab ${area}/${endpoint} falhou após múltiplas tentativas.`);
 }
 
 function sleep(ms) {
@@ -129,6 +152,8 @@ async function fetchAllPlayerProfiles(segmentId) {
   return players;
 }
 
+const PROTECTED_ADMIN_USERNAMES = new Set(["adm", "josiney", "quemuel", "zheret", "lord"]);
+
 function isServiceOrAdminProfile(profile) {
   const pfId = String(profile.PlayerId || "").trim().toUpperCase();
   const displayName = String(profile.DisplayName || "").trim().toLowerCase();
@@ -144,7 +169,11 @@ function isServiceOrAdminProfile(profile) {
   if (pfId === SERVICE_PLAYFAB_ID || username === SERVICE_USERNAME) {
     return { match: true, reason: "conta de serviço semedvisitante" };
   }
-  if (username === "adm" || username.startsWith("admin") || displayName.includes("[adm]")) {
+  if (
+    PROTECTED_ADMIN_USERNAMES.has(username) ||
+    username.startsWith("admin") ||
+    displayName.includes("[adm]")
+  ) {
     return { match: true, reason: "conta administrativa" };
   }
   return { match: false, username };

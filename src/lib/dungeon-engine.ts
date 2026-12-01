@@ -1388,8 +1388,13 @@ export function generateDungeonInteraction(
         distractors.add(candidate);
       }
     }
-    while (distractors.size < 4) {
-      distractors.add(correctGear + distractors.size);
+    let fallbackOffset = 1;
+    while (distractors.size < 4 && fallbackOffset < 100) {
+      const candidate = correctGear + fallbackOffset;
+      fallbackOffset++;
+      if (candidate % divisor !== 0) {
+        distractors.add(candidate);
+      }
     }
     const gearOptions = shuffleArray(rng, Array.from(distractors));
     return {
@@ -1785,7 +1790,7 @@ export function resolveDungeonDefeat(
   keptCoins: number;
 } {
   const state = normalizeDungeonState(rawState);
-  const run = state.currentRun;
+  const run = state.currentRun ?? rawState?.currentRun ?? null;
   const bonuses = aggregateDungeonLoadout(equippedCards);
   const retentionRate = Math.min(
     0.9,
@@ -1806,7 +1811,7 @@ export function resolveDungeonDefeat(
   const lostResources: DungeonResourceInventory = {};
 
   for (const resId of DUNGEON_RESOURCE_IDS) {
-    const total = Math.max(0, Math.floor(run.tempBackpack[resId] ?? 0));
+    const total = Math.max(0, Math.floor(run.tempBackpack?.[resId] ?? 0));
     if (total <= 0) continue;
     const kept = Math.floor(total * retentionRate);
     const lost = total - kept;

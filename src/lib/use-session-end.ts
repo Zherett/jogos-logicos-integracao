@@ -4,12 +4,14 @@ import type { TeamSession } from "./use-team-session";
 /**
  * "Finalizar jogo" flow: shows the final team ranking before clearing the session.
  */
-export function useSessionEnd(team: TeamSession, onClose: () => void) {
+export function useSessionEnd(team: TeamSession, onClose: () => void, onRequest?: () => void) {
   const [showing, setShowing] = useState(false);
 
   function request() {
-    if (team.activeSession) setShowing(true);
-    else onClose();
+    if (team.activeSession) {
+      onRequest?.();
+      setShowing(true);
+    } else onClose();
   }
 
   function close() {

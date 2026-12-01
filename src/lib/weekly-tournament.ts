@@ -15,6 +15,7 @@ import {
   type TournamentPodiumRank,
 } from "./game-codes.ts";
 import {
+  callPlayFabClient,
   grantPlayerTournamentMedal,
   grantTournamentMedalsBatchToPlayers,
   deductPaidTournamentPoints,
@@ -53,6 +54,7 @@ import {
   isMatchVictory,
   nickSlug,
   stageForPlayer,
+  stageForProfile,
   TOURNAMENT_DAILY_FREE_ENTRIES,
   TOURNAMENT_DAILY_PAID_ENTRIES_LIMIT,
   TOURNAMENT_DAILY_ENTRIES_LIMIT,
@@ -63,6 +65,7 @@ import {
   type AgeStageId,
   type TournamentMedal,
 } from "./player-profile.ts";
+import { COARI_OFFSET_MS, getOfficialNow } from "./official-time.ts";
 import { recordScoreLedgerEntry } from "./score-history-ledger.ts";
 
 export type { AgeStageId };
@@ -588,13 +591,13 @@ export interface WeeklyTournamentStore {
  * Computes a deterministic ISO-8601 Monday-to-Sunday week key (`YYYY-Www`),
  * flipping cleanly Sunday 23:59 -> Monday 00:00 without splitting across Dec 31 / Jan 1.
  */
-export function getWeekInfo(now = new Date()): {
+export function getWeekInfo(now = getOfficialNow()): {
   weekKey: string;
   weekIndex: number;
   endsAtLabel: string;
 } {
   // Fuso horário oficial de Coari (UTC-4), garantindo transição consistente Domingo 23:59 -> Segunda 00:00 Coari
-  const coariShifted = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+  const coariShifted = new Date(now.getTime() + COARI_OFFSET_MS);
   const cYear = coariShifted.getUTCFullYear();
   const cMonth = coariShifted.getUTCMonth();
   const cDate = coariShifted.getUTCDate();
@@ -740,6 +743,7 @@ export function evaluateTournamentStandings(
           rec.birthdate,
           new Date(nowMs),
           foundAcc?.profile?.ageStage,
+          foundAcc?.profile?.grade,
         ).id;
       const stInfo = getAgeStageInfo(resolvedStage);
       const { holdMinutes, holdBonusPoints } = computeTop5HoldMetrics(rec, nowMs);
@@ -1187,7 +1191,7 @@ function loadTournamentStore(now = new Date()): WeeklyTournamentStore {
       const existingRecord = matched[0]?.record;
 
       if (pts > 0 || (p.dailyTournamentEntries ?? 0) > 0 || matched.length > 0) {
-        const pStageInfo = stageForPlayer(p.school, p.birthdate, now, p.ageStage);
+        const pStageInfo = stageForProfile(p, now);
         const pStage = pStageInfo.id;
         const pAge = p.birthdate ? ageFrom(p.birthdate, now) : pStageInfo.minAge;
         const bestPts = Math.max(pts, existingBestPts);
@@ -1630,9 +1634,15 @@ async function runSyncWeeklyTournamentWithPlayFab(): Promise<void> {
       },
       body: JSON.stringify({ TitleId: titleId, SharedGroupId: groupId }),
     });
-    const json = (await getRes.json()) as {
+    if (getRes.ok === false) {
+      return;
+    }
+    const json = (await getRes.json().catch(() => null)) as {
       data?: { Data?: Record<string, { Value: string }> };
-    };
+    } | null;
+    if (!json || typeof json !== "object") {
+      return;
+    }
 
     const parsedCloud = parseTournamentSharedGroupRecords(json.data?.Data);
     const remoteRecords: Record<string, TournamentPlayerRecord> = { ...parsedCloud.records };
@@ -1651,10 +1661,13 @@ async function runSyncWeeklyTournamentWithPlayFab(): Promise<void> {
           },
           body: JSON.stringify({ TitleId: titleId, SharedGroupId: legacyGroupId }),
         });
-        const legacyJson = (await legacyRes.json()) as {
-          data?: { Data?: Record<string, { Value: string }> };
-        };
-        const legacyParsed = parseTournamentSharedGroupRecords(legacyJson.data?.Data);
+        const legacyJson =
+          legacyRes.ok === false
+            ? null
+            : ((await legacyRes.json().catch(() => null)) as {
+                data?: { Data?: Record<string, { Value: string }> };
+              } | null);
+        const legacyParsed = parseTournamentSharedGroupRecords(legacyJson?.data?.Data);
         for (const [canonical, lr] of Object.entries(legacyParsed.records)) {
           if (perPlayerKeys.has(canonical)) continue; // Chave individual `rnk_<slug>` tem prioridade absoluta
           const cur = remoteRecords[canonical];
@@ -1759,7 +1772,7 @@ async function runSyncWeeklyTournamentWithPlayFab(): Promise<void> {
       });
       if (pPts <= 0) continue;
       const nowDate = getAuthoritativeNow();
-      const pStageInfo = stageForPlayer(p.school, p.birthdate, nowDate, p.ageStage);
+      const pStageInfo = stageForProfile(p, nowDate);
       serverReflected[canonical] = {
         playerId: canonical,
         nick: p.nick,
@@ -1836,7 +1849,7 @@ export function getWeeklyTournamentSnapshot(
       : defaultWeekEnd;
   const seasonLabel = `Temporada ${currentSeasonId}`;
   const playerStageInfo = profile
-    ? stageForPlayer(profile.school, profile.birthdate, now, profile.ageStage)
+    ? stageForProfile(profile, now)
     : AGE_STAGES[0];
   const effectiveStage: AgeStageId | "TODAS" = stageFilter ?? playerStageInfo.id;
   const evaluated = evaluateTournamentStandings(store.records, now.getTime(), effectiveStage);
@@ -1981,12 +1994,7 @@ export async function recordWeeklyTournamentAttempt(args: {
     delete store.records[args.profile.id];
   }
 
-  const pStage = stageForPlayer(
-    args.profile.school,
-    args.profile.birthdate,
-    nowDate,
-    args.profile.ageStage,
-  );
+  const pStage = stageForProfile(args.profile, nowDate);
   const pAge = args.profile.birthdate ? ageFrom(args.profile.birthdate, nowDate) : pStage.minAge;
 
   // Bloqueia farm AFK (0 acertos, 0 erros, 0 pontos) e respeita teto diário de 60 entradas
@@ -2109,17 +2117,12 @@ export async function recordWeeklyTournamentAttempt(args: {
 
   // Opcional: notifica CloudScript autoritativo `RecordRankedMatch` se publicado no PlayFab
   if (isPlayFabConfigured() && pointsDelta > 0) {
-    const titleId = getPlayFabTitleId();
     const session = loadStoredSession();
     const tk = session?.sessionTicket;
-    if (titleId && tk && !tk.startsWith("admin-")) {
-      void fetch(`https://${titleId}.playfabapi.com/Client/ExecuteCloudScript`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Authorization": tk,
-        },
-        body: JSON.stringify({
+    if (tk && !tk.startsWith("admin-")) {
+      void callPlayFabClient(
+        "ExecuteCloudScript",
+        {
           FunctionName: "RecordRankedMatch",
           FunctionParameter: {
             seasonId: store.seasonId ?? loadAdminConfig().rankedSeasonId ?? 1,
@@ -2132,8 +2135,9 @@ export async function recordWeeklyTournamentAttempt(args: {
             dailyBonusAwarded,
           },
           GeneratePlayStreamEvent: false,
-        }),
-      }).catch(() => {});
+        },
+        tk,
+      ).catch(() => {});
     }
   }
 
@@ -2331,6 +2335,16 @@ export function claimRankedMilestoneReward(args: {
     return {
       ok: false,
       error: `Alcance o Nível ${TOURNAMENT_MIN_LEVEL} para participar da Ranqueada e resgatar marcos.`,
+    };
+  }
+  if (
+    typeof args.profile.rankedSeasonId === "number" &&
+    args.profile.rankedSeasonId < args.seasonId
+  ) {
+    return {
+      ok: false,
+      error:
+        "Seu perfil ainda está na temporada anterior. Atualize a tela para sincronizar a nova temporada.",
     };
   }
   const safeCurrentPts = Number.isFinite(args.currentPoints)

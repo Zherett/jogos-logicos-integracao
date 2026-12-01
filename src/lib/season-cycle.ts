@@ -9,8 +9,10 @@ import {
   COARI_OFFSET_MS,
   formatCoariDateBR,
   formatCoariTimeBR,
+  getCoariTimeParts,
   getOfficialNow,
   getOfficialNowMs,
+  makeCoariDate,
   parseUtcMs,
 } from "./official-time.ts";
 
@@ -149,7 +151,7 @@ export interface SeasonProgressInfo {
 
 /**
  * Calcula a data de início e término exatas a partir de uma data base e da quantidade de dias.
- * Se uma temporada dura N dias (ex: 7 ou 14 dias), o encerramento ocorre no N-ésimo dia às 23:59:59.999.
+ * Se uma temporada dura N dias (ex: 7 ou 14 dias), o encerramento ocorre no N-ésimo dia às 23:59:59.999 em Coari (UTC-4).
  */
 export function computeSeasonDates(
   startDate: Date = getOfficialNow(),
@@ -157,9 +159,8 @@ export function computeSeasonDates(
 ): { start: Date; end: Date } {
   const start = new Date(startDate);
   const daysOffset = Math.max(1, durationDays) - 1;
-  const end = new Date(start);
-  end.setDate(end.getDate() + daysOffset);
-  end.setHours(23, 59, 59, 999);
+  const parts = getCoariTimeParts(start);
+  const end = makeCoariDate(parts.year, parts.month0, parts.day + daysOffset, 23, 59, 59, 999);
   return { start, end };
 }
 

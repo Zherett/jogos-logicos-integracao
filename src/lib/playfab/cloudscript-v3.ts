@@ -105,6 +105,8 @@ export async function saveAdminConfigViaCloudScript(
     domain?: string;
     allowSeasonChange?: boolean;
     allowEmptyCollections?: readonly string[];
+    clearFields?: readonly string[];
+    preserveIncomingRevision?: boolean;
     force?: boolean;
   } | undefined,
   sessionTicket?: string | null,
@@ -119,6 +121,8 @@ export async function saveAdminConfigViaCloudScript(
         domain: options?.domain ?? "all",
         allowSeasonChange: options?.allowSeasonChange === true,
         allowEmptyCollections: options?.allowEmptyCollections ?? [],
+        clearFields: options?.clearFields ?? [],
+        preserveIncomingRevision: options?.preserveIncomingRevision === true,
         force: options?.force === true,
       },
     },
@@ -134,6 +138,7 @@ export async function purgeStudentViaCloudScript(
     targetPlayFabId?: string | null;
     studentId?: string | null;
     nickNormalized?: string | null;
+    nick?: string | null;
     rankedSeasonId?: number;
   },
   sessionTicket?: string | null,

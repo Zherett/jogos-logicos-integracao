@@ -6,7 +6,12 @@ import {
   type SpecialEvent,
   type RecurringEvent,
 } from "./custom-events.ts";
-import { getCoariDateKey, shiftDateKeyUTC } from "./official-time.ts";
+import {
+  getCoariDateKey,
+  getCoariTimeParts,
+  getOfficialNow,
+  shiftDateKeyUTC,
+} from "./official-time.ts";
 import { safeLocalStorageSet } from "./storage-guard.ts";
 
 export const SCHOOLS = [
@@ -599,8 +604,8 @@ export function stageFromBirthdate(
 
 export function stageForPlayer(
   school?: string | null,
-  _birthdate?: string | null,
-  _now = new Date(),
+  birthdate?: string | null,
+  now = getOfficialNow(),
   explicitStage?: AgeStageId | null,
   grade?: string | null,
 ): AgeStageInfo {
@@ -616,10 +621,26 @@ export function stageForPlayer(
   if (explicitStage && AGE_STAGES.some((s) => s.id === explicitStage)) {
     return getAgeStageInfo(explicitStage);
   }
+  if (birthdate && birthdate.trim()) {
+    return stageFromBirthdate(birthdate, now, school);
+  }
   if (school === "Nenhuma" || school === "Outro") {
     return AGE_STAGES[2];
   }
   return AGE_STAGES[2];
+}
+
+export function stageForProfile(
+  profile?: {
+    school?: string | null;
+    birthdate?: string | null;
+    ageStage?: AgeStageId | null;
+    grade?: string | null;
+  } | null,
+  now = getOfficialNow(),
+): AgeStageInfo {
+  if (!profile) return AGE_STAGES[0];
+  return stageForPlayer(profile.school, profile.birthdate, now, profile.ageStage, profile.grade);
 }
 
 /**
@@ -714,11 +735,10 @@ export function resolveDefaultRankingCategory(
     grade?: string | null;
     ageStage?: AgeStageId | null;
   } | null,
-  now = new Date(),
+  now = getOfficialNow(),
 ): RankingFilterCategory {
   if (!profile) return "etapa_1";
-  const st = stageForPlayer(profile.school, profile.birthdate, now, profile.ageStage);
-  return st.id;
+  return stageForProfile(profile, now).id;
 }
 
 /**
@@ -732,10 +752,10 @@ export function matchesRankingCategory(
     ageStage?: AgeStageId | null;
   },
   category?: RankingFilterCategory | null,
-  now = new Date(),
+  now = getOfficialNow(),
 ): boolean {
   if (!category || category === "TODAS") return true;
-  const st = stageForPlayer(profile.school, profile.birthdate, now, profile.ageStage);
+  const st = stageForProfile(profile, now);
   if (category === "etapa_3") return st.id === "etapa_3";
   if (category === "etapa_1" || category === "5º ano") return st.id === "etapa_1";
   if (category === "etapa_2") return st.id === "etapa_2";
@@ -1547,16 +1567,9 @@ export function levelProgress(input: number | PlayerProgressionInput) {
 
 /* ------------------------- Daily XP Cap Helpers ------------------------- */
 
-/** Returns official Coari (UTC-4) date string in `YYYY-MM-DD` format when `now` is omitted,
- * or extracts `YYYY-MM-DD` from an explicit Date without changing caller wall-clock contracts. */
+/** Returns official Coari (UTC-4) date string in `YYYY-MM-DD` format. */
 export function getLocalDateKey(now?: Date): string {
-  if (!now) {
-    return getCoariDateKey();
-  }
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return getCoariDateKey(now);
 }
 
 /** Returns the previous day's date string in `YYYY-MM-DD` format. */
@@ -1611,16 +1624,16 @@ export function applyDailyXpCap(args: {
 }
 
 /**
- * Checks whether the Arena X1 is currently within its operating hours (default 07:00 to 19:00 local time).
+ * Checks whether the Arena X1 is currently within its operating hours in Coari (UTC-4) (default 07:00 to 19:00).
  */
 export function isX1WindowOpen(
-  now = new Date(),
+  now = getOfficialNow(),
   openHour = 7,
   closeHour = 19,
   forceOpen = false,
 ): boolean {
   if (forceOpen) return true;
-  const h = now.getHours();
+  const { hour: h } = getCoariTimeParts(now);
   if (openHour <= closeHour) {
     return h >= openHour && h < closeHour;
   }
@@ -1922,6 +1935,7 @@ export function prunePlayerProfileArrays<
     activeDates?: string[];
     totalActiveDaysCount?: number;
     claimedInboxRewardIds?: string[];
+    claimedInboxRewardTimestamps?: Record<string, string>;
     claimedPromoCodeIds?: string[];
     claimedPromoBatchIds?: string[];
     claimedEventRewardKeys?: string[];
@@ -1942,18 +1956,27 @@ export function prunePlayerProfileArrays<
     ).sort();
 
     if (validSorted.length > 0) {
-      profile.totalActiveDaysCount = Math.max(
-        profile.totalActiveDaysCount ?? 0,
-        validSorted.length,
-      );
       const cutoffKey = shiftDateKeyUTC(todayKey, -maxDays);
-      const recent = validSorted.filter((d) => d >= cutoffKey);
-      profile.activeDates = recent.length > 0 ? recent : validSorted.slice(-maxDays);
+      const filteredRecent = validSorted.filter((d) => d >= cutoffKey);
+      const recent = filteredRecent.length > 0 ? filteredRecent : validSorted.slice(-maxDays);
+      const droppedCount = Math.max(0, validSorted.length - recent.length);
+      const prevTotal = Math.max(0, Math.floor(profile.totalActiveDaysCount ?? 0));
+      profile.totalActiveDaysCount =
+        prevTotal >= validSorted.length ? prevTotal + droppedCount : validSorted.length;
+      profile.activeDates = recent;
     }
   }
 
   if (profile.claimedInboxRewardIds) {
     profile.claimedInboxRewardIds = dedupeAndCapIdList(profile.claimedInboxRewardIds, maxClaimedIds);
+    if (profile.claimedInboxRewardTimestamps && typeof profile.claimedInboxRewardTimestamps === "object") {
+      const keptIds = new Set(profile.claimedInboxRewardIds);
+      const nextTs: Record<string, string> = {};
+      for (const [k, v] of Object.entries(profile.claimedInboxRewardTimestamps)) {
+        if (keptIds.has(k)) nextTs[k] = v;
+      }
+      profile.claimedInboxRewardTimestamps = nextTs;
+    }
   }
   if (profile.claimedPromoCodeIds) {
     profile.claimedPromoCodeIds = dedupeAndCapIdList(profile.claimedPromoCodeIds, maxClaimedIds);

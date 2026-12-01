@@ -128,7 +128,10 @@ export function LogicGame({ onExit, onStatsChange, isRanked }: Props) {
     setPhase("setup");
   }
 
-  const sessionEnd = useSessionEnd(team, backToSetup);
+  const sessionEnd = useSessionEnd(team, backToSetup, () => {
+    clearAll();
+    setRunning(false);
+  });
 
   function nextQuestion(currentLevel: number) {
     const q = generateBalanced(currentLevel, recentTexts.current, recentAnswers.current);

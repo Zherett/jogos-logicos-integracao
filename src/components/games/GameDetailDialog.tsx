@@ -31,7 +31,7 @@ import {
   calculateMedalProgress,
   getGameMedalsProgress,
   getMedalProgressStyle,
-  RARITY_INFO,
+  getMedalRarityInfo,
   type MedalDefinition,
   type PlayerUnlockedMedal,
 } from "@/lib/medals-catalog";
@@ -521,7 +521,7 @@ export function GameDetailDialog({
                 const isMedalUnlocked = Boolean(unlocked);
                 const isSecretLocked = Boolean(m.isSecret && !isMedalUnlocked);
                 const isSecretRevealed = Boolean(m.isSecret && isMedalUnlocked);
-                const rarity = RARITY_INFO[m.rarity];
+                const rarity = getMedalRarityInfo(m.rarity);
                 const stackCount = unlocked?.count ?? 1;
                 const showStackBadge = isMedalUnlocked && (m.isStackable || stackCount > 1);
 

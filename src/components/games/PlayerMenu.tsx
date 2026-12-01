@@ -106,7 +106,7 @@ import {
   resolveDefaultRankingCategory,
   schoolNeedsGrade,
   SCHOOLS,
-  stageForPlayer,
+  stageForProfile,
   TOURNAMENT_DAILY_ENTRIES_LIMIT,
   TOURNAMENT_DAILY_EXTRA_XP_CAP,
   VALID_TURMAS,
@@ -192,9 +192,7 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
   const [playerRank, setPlayerRank] = useState<number | null>(null);
 
   const profile = auth.profile;
-  const stageInfo = profile
-    ? stageForPlayer(profile.school, profile.birthdate, new Date(), profile.ageStage)
-    : null;
+  const stageInfo = profile ? stageForProfile(profile) : null;
   const bday: { isToday: boolean; daysUntil: number } | null = null;
   const effProg = useMemo(
     () =>
@@ -346,7 +344,8 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
     } else if (hadOverlayOpenRef.current) {
       hadOverlayOpenRef.current = false;
       const isOnRankingPage =
-        typeof window !== "undefined" && window.location.pathname.includes("ranking");
+        typeof window !== "undefined" &&
+        (window.location.hash.includes("ranking") || window.location.pathname.includes("ranking"));
       setPlayerCurrentActivity({ type: isOnRankingPage ? "ranking" : "menu" });
     }
   }, [inboxOpen, profileOpen, profileTab]);
@@ -1160,7 +1159,7 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
                 const isOver15 = stageInfo?.id === "etapa_3";
                 if (isOver15) return null;
 
-                const schoolNotSelected = !profile.school || profile.school === "Nenhuma" || profile.school === "Outro";
+                const schoolNotSelected = !profile.school || profile.school === "Nenhuma";
                 const effectiveSchool = schoolNotSelected ? initialSchool : profile.school;
                 const needsGradeSelection =
                   !profile.grade && schoolNeedsGrade(effectiveSchool);

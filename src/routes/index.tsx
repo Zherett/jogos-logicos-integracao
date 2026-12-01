@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@/components/games/Menu";
 import { getGameRegistration } from "@/lib/game-registry";
 import { CodeGate } from "@/components/games/CodeGate";
@@ -147,7 +147,29 @@ function Index() {
   >(null);
   const [confirmAbandonOpen, setConfirmAbandonOpen] = useState(false);
   const [incomingInvite, setIncomingInvite] = useState<X1DirectInvite | null>(null);
+  const incomingInviteRef = useRef<X1DirectInvite | null>(null);
+  incomingInviteRef.current = incomingInvite;
+  const [acceptingInvite, setAcceptingInvite] = useState(false);
+  const acceptingInviteRef = useRef(false);
   const [rejectNotice, setRejectNotice] = useState<string | null>(null);
+  const rejectNoticeTimerRef = useRef<number | null>(null);
+  const showRejectNotice = useCallback((msg: string) => {
+    setRejectNotice(msg);
+    if (rejectNoticeTimerRef.current) {
+      window.clearTimeout(rejectNoticeTimerRef.current);
+    }
+    rejectNoticeTimerRef.current = window.setTimeout(() => {
+      rejectNoticeTimerRef.current = null;
+      setRejectNotice(null);
+    }, 4000);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (rejectNoticeTimerRef.current) {
+        window.clearTimeout(rejectNoticeTimerRef.current);
+      }
+    };
+  }, []);
   const auth = usePlayerAuth();
 
   const { modal: initialModal } = Route.useSearch();
@@ -164,6 +186,27 @@ function Index() {
     setStats(loadStats());
     setUnlocked(loadUnlocked());
   };
+
+  const activeProfileId = auth.profile?.id ?? null;
+  const prevProfileIdRef = useRef<string | null>(activeProfileId);
+
+  useEffect(() => {
+    if (prevProfileIdRef.current === activeProfileId) return;
+    prevProfileIdRef.current = activeProfileId;
+    resultBackTargetRef.current = null;
+    setView("menu");
+    setActiveRankedGameId(null);
+    setActiveX1Room(null);
+    setPendingDetailGameId(null);
+    setTournamentOpen(false);
+    setX1Open(false);
+    setIncomingInvite(null);
+    setConfirmAbandonOpen(false);
+    setAddingCode(false);
+    setRejectNotice(null);
+    setStats(loadStats());
+    setUnlocked(loadUnlocked());
+  }, [activeProfileId]);
 
   const finishingRankedRef = useRef(false);
 
@@ -222,7 +265,7 @@ function Index() {
           level,
           gameId: gId,
           mode: "torneio_semanal",
-          currentDailyXp: auth.profile.dailyXp,
+          currentDailyXp: auth.profile.dailyTournamentXp,
           dailyXpDate: auth.profile.dailyXpDate,
         });
         await auth.recordMatch({
@@ -444,15 +487,15 @@ function Index() {
               auth.adminConfig.x1CloseHour ?? 19,
             )));
       if (view !== "menu" || isArenaClosed || activeX1Room || !canUseX1Now) {
-        if (incomingInvite) setIncomingInvite(null);
+        if (incomingInviteRef.current) setIncomingInvite(null);
         return;
       }
       const snap = getX1LobbySnapshot(myId, myNick);
       const pending = snap.myInvites.find((i) => !i.status || i.status === "pending");
-      if (pending && (!incomingInvite || incomingInvite.id !== pending.id)) {
+      if (pending && (!incomingInviteRef.current || incomingInviteRef.current.id !== pending.id)) {
         playTone(880, 0.25, "sine");
         setIncomingInvite(pending);
-      } else if (!pending && incomingInvite) {
+      } else if (!pending && incomingInviteRef.current) {
         setIncomingInvite(null);
       }
     };
@@ -475,8 +518,7 @@ function Index() {
         detail.fromPlayerId === myId ||
         Boolean(detail.fromNick && detail.fromNick.trim().toLowerCase() === myNick.trim().toLowerCase());
       if (isFromMe) {
-        setRejectNotice(`${detail.rejectedByNick} recusou o desafio X1.`);
-        window.setTimeout(() => setRejectNotice(null), 4000);
+        showRejectNotice(`${detail.rejectedByNick} recusou o desafio X1.`);
       }
     };
     window.addEventListener("desafios:x1-invite-rejected", handleReject);
@@ -487,13 +529,16 @@ function Index() {
       window.removeEventListener("desafios:x1-invite-rejected", handleReject);
     };
   }, [
-    auth.profile?.id,
+    auth.profile,
     auth.isAdmin,
     auth.adminConfig.x1Enabled,
     auth.adminConfig.x1ArenaClosed,
-    incomingInvite,
+    auth.adminConfig.x1ForceOpen,
+    auth.adminConfig.x1OpenHour,
+    auth.adminConfig.x1CloseHour,
     activeX1Room,
     view,
+    showRejectNotice,
   ]);
 
   useEffect(() => {
@@ -888,48 +933,55 @@ function Index() {
                 </Button>
                 <Button
                   type="button"
+                  disabled={acceptingInvite}
                   onClick={async () => {
-                    if (!auth.profile) return;
+                    if (!auth.profile || acceptingInviteRef.current) return;
+                    const inviteSnapshot = incomingInvite;
                     const isX1Bypass = isAdminOrTestAccount(auth.profile, auth.isAdmin);
                     const nowX1Open =
                       Boolean(cfg.x1ForceOpen) ||
                       isX1WindowOpen(getAuthoritativeNow(), openHour, closeHour);
                     if (!isX1Bypass && (auth.profile.level < X1_MIN_LEVEL || !nowX1Open || cfg.x1Enabled === false || cfg.x1ArenaClosed)) {
-                      rejectX1Invite(incomingInvite.id, auth.profile.nick);
+                      rejectX1Invite(inviteSnapshot.id, auth.profile.nick);
                       setIncomingInvite(null);
-                      setRejectNotice(
+                      showRejectNotice(
                         auth.profile.level < X1_MIN_LEVEL
                           ? `A Arena X1 exige Nível ${X1_MIN_LEVEL}+.`
                           : "A Arena X1 está fechada neste horário.",
                       );
-                      window.setTimeout(() => setRejectNotice(null), 4000);
                       return;
                     }
-                    const res = await joinX1RoomAsync({
-                      code: incomingInvite.roomCode,
-                      guest: {
-                        playerId: auth.profile.id,
-                        nick: auth.profile.nick,
-                        school: auth.profile.school,
-                        level: auth.profile.level,
-                        avatar: auth.profile.avatar,
-                      },
-                    });
-                    if (res.room) {
-                      setIncomingInvite(null);
-                      setX1Open(false);
-                      setActiveRankedGameId(null);
-                      setActiveX1Room(res.room);
-                      setView(res.room.gameId);
-                    } else {
-                      setIncomingInvite(null);
-                      setRejectNotice(res.error || "Esta sala X1 já foi desfeita ou expirou.");
-                      window.setTimeout(() => setRejectNotice(null), 4000);
+                    acceptingInviteRef.current = true;
+                    setAcceptingInvite(true);
+                    try {
+                      const res = await joinX1RoomAsync({
+                        code: inviteSnapshot.roomCode,
+                        guest: {
+                          playerId: auth.profile.id,
+                          nick: auth.profile.nick,
+                          school: auth.profile.school,
+                          level: auth.profile.level,
+                          avatar: auth.profile.avatar,
+                        },
+                      });
+                      if (res.room) {
+                        setIncomingInvite(null);
+                        setX1Open(false);
+                        setActiveRankedGameId(null);
+                        setActiveX1Room(res.room);
+                        setView(res.room.gameId);
+                      } else {
+                        setIncomingInvite(null);
+                        showRejectNotice(res.error || "Esta sala X1 já foi desfeita ou expirou.");
+                      }
+                    } finally {
+                      acceptingInviteRef.current = false;
+                      setAcceptingInvite(false);
                     }
                   }}
                   className="h-12 rounded-2xl font-display font-extrabold text-sm"
                 >
-                  Aceitar Desafio
+                  {acceptingInvite ? "Entrando..." : "Aceitar Desafio"}
                 </Button>
               </div>
             </div>

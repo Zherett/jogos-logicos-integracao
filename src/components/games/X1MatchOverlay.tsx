@@ -202,11 +202,19 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
   };
 
   // Real-time updates subscription (BroadcastChannel, localStorage, PlayFab SharedGroup)
-  // Polling ultra-ágil (600ms) durante o handshake/countdown e 1.2s durante partida ativa
+  // Polling ultra-ágil (600ms) durante o handshake/countdown e 1.2s durante partida ativa; encerrado em "finished"
   useEffect(() => {
+    if (room.status === "finished") return;
+
     const refresh = () => {
       const latest = getX1Room(initialRoom.code);
-      if (latest) setRoom({ ...latest });
+      if (latest) {
+        setRoom({ ...latest });
+      } else {
+        // Sala anulada/cancelada (ex.: aborto precoce do oponente nos primeiros 15s) -> libera participante sem penalidade
+        rewardSavedRef.current = true;
+        onExitX1(true);
+      }
     };
     const unsub = subscribeX1Updates(refresh);
     void syncX1WithPlayFabCloud(initialRoom.code).then(refresh);
@@ -219,7 +227,7 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
       unsub();
       window.clearInterval(cloudInterval);
     };
-  }, [initialRoom.code, room.status]);
+  }, [initialRoom.code, room.status, onExitX1]);
 
   // Handshake de prontidão + contagem regressiva simultânea (10s) baseada no relógio UTC do servidor PlayFab
   useEffect(() => {
@@ -435,7 +443,7 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
 
   // Save XP / victory / defeat / draw in profile when match finishes
   useEffect(() => {
-    if (room.status !== "finished" || rewardSavedRef.current) return;
+    if (!isParticipant || room.status !== "finished" || rewardSavedRef.current) return;
     rewardSavedRef.current = true;
 
     const wonX1 = room.winnerId === myId;

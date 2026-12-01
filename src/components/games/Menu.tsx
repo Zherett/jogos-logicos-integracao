@@ -30,7 +30,7 @@ import {
   type CumulativeActiveBonuses,
 } from "@/lib/custom-events";
 import type { PlayerProfile } from "@/lib/playfab";
-import { stageForPlayer } from "@/lib/player-profile";
+import { stageForProfile } from "@/lib/player-profile";
 import { LegalModal, DPO_CONTACT_EMAIL, type LegalTab } from "./LegalModal";
 import {
   getGameStageRecord,
@@ -133,9 +133,7 @@ export function Menu({
   const [legalOpen, setLegalOpen] = useState(false);
   const [legalTab, setLegalTab] = useState<LegalTab>("privacidade");
 
-  const stageId = playerProfile
-    ? stageForPlayer(playerProfile.school, playerProfile.birthdate, new Date(), playerProfile.ageStage).id
-    : "etapa_1";
+  const stageId = playerProfile ? stageForProfile(playerProfile).id : "etapa_1";
 
   const [gameRecords, setGameRecords] = useState<AllGameRecords>(() => loadGameRecords());
 

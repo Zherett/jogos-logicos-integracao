@@ -207,6 +207,7 @@ export function RpgGame({ onExit, onStatsChange, isRanked = false }: Props) {
     setWrongCount(0);
     stunnedUntilRef.current = 0;
     isTransitioningRef.current = false;
+    answerLockRef.current = false;
     setEnemyDefeatedAnim(false);
     setEnemyEnteringAnim(false);
     setStunnedUntil(0);
@@ -269,10 +270,25 @@ export function RpgGame({ onExit, onStatsChange, isRanked = false }: Props) {
     return () => cancelAnimationFrame(frameId);
   }, [phase, finishMatch, applyVisualShare, schedule]);
 
+  const answerLockRef = useRef(false);
+
+  useEffect(() => {
+    answerLockRef.current = false;
+  }, [question, phase]);
+
   const handleAnswer = useCallback(
     (chosen: boolean) => {
-      if (phase !== "playing" || isTransitioningRef.current || unlockedMedalRef.current) return;
+      if (
+        phase !== "playing" ||
+        isTransitioningRef.current ||
+        unlockedMedalRef.current ||
+        finishedRef.current ||
+        answerLockRef.current
+      ) {
+        return;
+      }
       if (performance.now() < stunnedUntilRef.current) return;
+      answerLockRef.current = true;
 
       const currentBoss = bossRef.current;
       const outcome = evaluateClashAnswer({
@@ -449,7 +465,8 @@ export function RpgGame({ onExit, onStatsChange, isRanked = false }: Props) {
   useEffect(() => {
     if (phase !== "playing" || unlockedSpecialMedal) return;
     const onKey = (e: KeyboardEvent) => {
-      if (unlockedMedalRef.current || isTransitioningRef.current) return;
+      if (e.repeat) return;
+      if (unlockedMedalRef.current || isTransitioningRef.current || answerLockRef.current) return;
       const k = e.key.toLowerCase();
       if (k === "v" || e.key === "ArrowLeft") {
         e.preventDefault();

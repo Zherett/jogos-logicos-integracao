@@ -84,12 +84,14 @@ import type { MergeAdminConfigWriteOptions } from "@/lib/admin-config-guard";
 import { usePlayerAuth } from "@/lib/player-auth";
 import {
   levelProgress,
-  stageForPlayer,
+  stageForProfile,
   SCHOOLS,
   VALID_TURMAS,
   type TurmaCode,
 } from "@/lib/player-profile";
 import {
+  checkAdminPinRateLimit,
+  getAdminPin,
   getAllRegisteredPlayers,
   getTrashPlayers,
   restoreRankedSeasonToOne,
@@ -98,7 +100,6 @@ import {
   getPlayFabTitleId,
   grantPlayerMedalManually,
   isPlayFabConfigured,
-  setAdminPin,
   syncStudentRosterFromPlayFab,
   syncAdminMedalNotificationsFromPlayFab,
   playfabApproveTurmaRequest,
@@ -141,7 +142,7 @@ import {
   getAllAvailableMedals,
   getDistinctGamesPlayed,
   getEffectivePlayerProgression,
-  RARITY_INFO,
+  getMedalRarityInfo,
   CATEGORY_LABELS,
   formatEventRequirementLabel,
   type MedalCategory,
@@ -482,9 +483,6 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
   const rankedSeasonProgress = useMemo(() => {
     return getSeasonProgress(rankedStartInput, rankedEndInput);
   }, [rankedStartInput, rankedEndInput]);
-
-  // System states
-  const [newAdminPin, setNewAdminPin] = useState("");
 
   // Notice Slides states (Quadro de Avisos)
   const [newNoticeTitle, setNewNoticeTitle] = useState("");
@@ -877,17 +875,37 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
 
   function handlePinSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const rateBefore = checkAdminPinRateLimit();
+    if (rateBefore.blocked) {
+      setPinError(
+        `Muitas tentativas incorretas. Aguarde ${rateBefore.remainingSeconds}s antes de tentar novamente.`,
+      );
+      return;
+    }
+    if (getAdminPin().length < 4) {
+      setPinError(
+        "PIN administrativo não configurado neste ambiente. Entre com uma conta de Administrador.",
+      );
+      return;
+    }
     if (auth.unlockAdminWithPin(pinInput)) {
       setPinInput("");
       setPinError(null);
     } else {
-      setPinError("Código de administrador incorreto.");
+      const rateAfter = checkAdminPinRateLimit();
+      if (rateAfter.blocked) {
+        setPinError(
+          `Muitas tentativas incorretas. Acesso bloqueado por ${rateAfter.remainingSeconds}s.`,
+        );
+      } else {
+        setPinError("Código de administrador incorreto.");
+      }
     }
   }
 
   async function saveGamesAndCodes() {
-    await auth.updateAdminConfig(draft, { domain: "core" });
-    setDraftClean(draft);
+    const saved = await auth.updateAdminConfig(draft, { domain: "core" });
+    setDraftClean(saved);
     onConfigSaved?.();
     flashCloudResult("Jogos e códigos salvos com sucesso!");
   }
@@ -898,8 +916,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
       ...draft,
       tournamentGameOverride: gameId,
     };
-    setDraftClean(updated);
-    await auth.updateAdminConfig(updated, { domain: "core" });
+    const saved = await auth.updateAdminConfig(updated, { domain: "core" });
+    setDraftClean(saved);
     onConfigSaved?.();
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("desafios:weekly-tournament-updated"));
@@ -1243,8 +1261,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
       scheduledResetAt: end ? end.toISOString() : null,
       activitySeasonDurationDays: activityDurationDays,
     };
-    setDraftClean(updated);
-    await auth.updateAdminConfig(updated, { domain: "season" });
+    const saved = await auth.updateAdminConfig(updated, { domain: "season" });
+    setDraftClean(saved);
     const cloudErr = getLastAdminCloudSyncError();
     if (cloudErr) {
       flashSaved(`⚠️ Salvo localmente, mas falhou ao sincronizar com PlayFab: ${cloudErr}`);
@@ -1316,8 +1334,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
       rankedSeasonDurationDays: rankedDurationDays,
       rankedSeasonCycleMode: rankedCycleMode,
     };
-    setDraftClean(updated);
-    await auth.updateAdminConfig(updated, { domain: "season" });
+    const saved = await auth.updateAdminConfig(updated, { domain: "season" });
+    setDraftClean(saved);
     const cloudErr = getLastAdminCloudSyncError();
     if (cloudErr) {
       flashSaved(`⚠️ Salvo localmente, mas falhou ao sincronizar com PlayFab: ${cloudErr}`);
@@ -1369,12 +1387,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
 
 
   async function saveSystemSettings() {
-    await auth.updateAdminConfig(draft, { domain: "core" });
-    setDraftClean(draft);
-    if (newAdminPin.trim().length >= 4) {
-      setAdminPin(newAdminPin.trim());
-      setNewAdminPin("");
-    }
+    const saved = await auth.updateAdminConfig(draft, { domain: "core" });
+    setDraftClean(saved);
     onConfigSaved?.();
     flashSaved("Configurações da plataforma atualizadas!");
   }
@@ -1457,8 +1471,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
   const adminBody = !auth.isAdmin ? (
           <form onSubmit={handlePinSubmit} className="flex-1 overflow-y-auto px-6 py-6 space-y-4">
             <div className="rounded-2xl border bg-secondary/40 p-4 text-sm text-muted-foreground">
-              Insira a chave de Administrador ou o Código Mestre do Professor para configurar os
-              jogos disponíveis, códigos de acesso e agendamentos de reset do ranking.
+              Insira a chave de Administrador ou faça login com uma conta de Administrador para
+              configurar os jogos disponíveis, códigos de acesso e agendamentos de reset do ranking.
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="admin-pin">Chave / Senha de Administrador</Label>
@@ -3095,7 +3109,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                           <option value="">Nenhuma medalha vinculada</option>
                           {getAllAvailableMedals(draft.customMedals).map((m) => (
                             <option key={m.id} value={m.id}>
-                              🏅 {m.title} ({RARITY_INFO[m.rarity]?.label})
+                              🏅 {m.title} ({getMedalRarityInfo(m.rarity).label})
                             </option>
                           ))}
                         </select>
@@ -4799,7 +4813,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                   ) : (
                     <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
                       {draft.adminMedalNotifications!.map((notif) => {
-                        const rarity = RARITY_INFO[notif.medalRarity];
+                        const rarity = getMedalRarityInfo(notif.medalRarity);
                         return (
                           <div
                             key={notif.id}
@@ -4858,7 +4872,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                   <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
                     {getAllAvailableMedals(draft.customMedals).map((m) => {
                       const pioneer = pioneersMap[m.id];
-                      const rarity = RARITY_INFO[m.rarity];
+                      const rarity = getMedalRarityInfo(m.rarity);
                       return (
                         <div
                           key={m.id}
@@ -5139,7 +5153,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                       const q = adminMedalSearch.toLowerCase();
                       const matchTitle = m.title.toLowerCase().includes(q);
                       const matchDesc = m.description.toLowerCase().includes(q);
-                      const matchRarity = RARITY_INFO[m.rarity]?.label.toLowerCase().includes(q);
+                      const matchRarity = getMedalRarityInfo(m.rarity).label.toLowerCase().includes(q);
                       const matchCategory = (CATEGORY_LABELS[m.category] ?? "").toLowerCase().includes(q);
                       if (!matchTitle && !matchDesc && !matchRarity && !matchCategory) return false;
                     }
@@ -5192,7 +5206,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                           <option value="ALL">Todas as Raridades</option>
                           {(["bronze", "prata", "ouro", "platina", "diamante", "heroi"] as MedalRarity[]).map((r) => (
                             <option key={r} value={r}>
-                              {RARITY_INFO[r].label}
+                              {getMedalRarityInfo(r).label}
                             </option>
                           ))}
                         </select>
@@ -5221,7 +5235,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                           </p>
                         ) : (
                           filteredAdminMedals.map((m) => {
-                            const rarity = RARITY_INFO[m.rarity];
+                            const rarity = getMedalRarityInfo(m.rarity);
                             const isSecret = Boolean(m.isSecret);
                             return (
                               <div
@@ -5456,16 +5470,10 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                     </p>
                   </div>
 
-                  <div className="space-y-1.5 pt-2">
-                    <Label htmlFor="new-admin-pin">Alterar Senha/PIN do Painel ADM (opcional)</Label>
-                    <Input
-                      id="new-admin-pin"
-                      type="password"
-                      value={newAdminPin}
-                      onChange={(e) => setNewAdminPin(e.target.value)}
-                      placeholder="Nova senha ADM (mínimo 4 caracteres)"
-                      className="rounded-xl"
-                    />
+                  <div className="rounded-xl border border-border/70 bg-secondary/40 p-3 text-xs text-muted-foreground">
+                    Por segurança, a chave/PIN do Painel ADM é gerenciada exclusivamente pela variável
+                    de ambiente <code className="font-mono font-semibold">VITE_ADMIN_PIN</code> e
+                    pelas contas oficiais de Administrador no PlayFab (não pode ser redefinida localmente).
                   </div>
 
                   <Button
@@ -5554,7 +5562,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                                 {p.school}
                                 {p.grade ? ` • ${p.grade}` : ""} •{" "}
                                 <b className="text-foreground">
-                                  {stageForPlayer(p.school, p.birthdate, new Date(), p.ageStage).shortLabel}
+                                  {stageForProfile(p).shortLabel}
                                 </b>
                               </div>
                             </div>
@@ -5579,7 +5587,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                     draft={draft}
                     setDraft={setDraft}
                     onSaveConfig={async (nextCfg, opts) => {
-                      await auth.updateAdminConfig(nextCfg, opts);
+                      const saved = await auth.updateAdminConfig(nextCfg, opts);
+                      setDraftClean(saved);
                       onConfigSaved?.();
                     }}
                     onShowFeedback={(msg) => flashSaved(msg)}
@@ -5619,11 +5628,11 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                   syncingStudents={syncingRoster}
                   onSyncStudents={handleRefreshRoster}
                   onSaveConfig={async (nextCfg, opts) => {
-                    await auth.updateAdminConfig(nextCfg, {
+                    const saved = await auth.updateAdminConfig(nextCfg, {
                       domain: opts?.allowCardsCatalogWrite ? "cards" : "packs",
                       ...opts,
                     });
-                    setDraftClean(nextCfg);
+                    setDraftClean(saved);
                     onConfigSaved?.();
                     flashSaved("Catálogo de Cartas e Pacotes salvo!");
                   }}
@@ -5639,8 +5648,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                   cardPacks={draft.cardPacks}
                   onSaveChests={async (nextChests) => {
                     const nextCfg = { ...draft, chestsCatalog: nextChests };
-                    setDraftClean(nextCfg);
-                    await auth.updateAdminConfig(nextCfg, { domain: "chests" });
+                    const saved = await auth.updateAdminConfig(nextCfg, { domain: "chests" });
+                    setDraftClean(saved);
                     onConfigSaved?.();
                   }}
                   onShowFeedback={(msg) => flashSaved(msg)}
@@ -5658,8 +5667,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                   syncingStudents={syncingRoster}
                   onSyncStudents={handleRefreshRoster}
                   onSaveConfig={async (nextCfg, opts?: MergeAdminConfigWriteOptions) => {
-                    setDraftClean(nextCfg);
-                    await auth.updateAdminConfig(nextCfg, { domain: "cosmetics", ...opts });
+                    const saved = await auth.updateAdminConfig(nextCfg, { domain: "cosmetics", ...opts });
+                    setDraftClean(saved);
                     onConfigSaved?.();
                   }}
                   onShowFeedback={(msg) => flashSaved(msg)}
@@ -5674,8 +5683,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                   draft={draft}
                   setDraft={setDraft}
                   onSaveConfig={async (nextCfg) => {
-                    setDraftClean(nextCfg);
-                    await auth.updateAdminConfig(nextCfg, { domain: "routine" });
+                    const saved = await auth.updateAdminConfig(nextCfg, { domain: "routine" });
+                    setDraftClean(saved);
                     onConfigSaved?.();
                   }}
                   onShowFeedback={(msg) => flashSaved(msg)}

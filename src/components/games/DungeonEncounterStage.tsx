@@ -183,8 +183,10 @@ export function DungeonEncounterStage({
   }, [run]);
 
   useEffect(() => {
-    stageLockRef.current = false;
-  }, [currentEncounter?.id, stepPhase, run?.currentFloor]);
+    if (!isBusy) {
+      stageLockRef.current = false;
+    }
+  }, [currentEncounter?.id, stepPhase, run?.currentFloor, isBusy]);
 
   const floorProgress = useMemo(() => getFloorProgressStats(run), [run]);
   const isFloorCompleted = Boolean(
@@ -253,6 +255,7 @@ export function DungeonEncounterStage({
 
     const updatedRun = appendLog(dmgRes.run, logMsg);
     if (updatedRun.hp <= 0) {
+      stageLockRef.current = true;
       const stateWithDeadRun: PlayerDungeonState = {
         ...dungeonState,
         currentRun: updatedRun,
@@ -494,6 +497,7 @@ export function DungeonEncounterStage({
   }
 
   function handleAnswerQuestion(selectedIndex: number) {
+    if (isBusy || stageLockRef.current || defeatSummary || guardianVictory) return;
     if (!questionData || !currentEncounter || !run) return;
     const isCorrect = selectedIndex === questionData.correctIndex;
     const currentPrompt = questionData.prompt;
@@ -609,6 +613,7 @@ export function DungeonEncounterStage({
   }
 
   function handleAnswerPuzzle(selectedIndex: number) {
+    if (isBusy || stageLockRef.current || defeatSummary || guardianVictory) return;
     if (!puzzleData || !currentEncounter || !run) return;
     if (selectedIndex === puzzleData.correctIndex) {
       if (currentEncounter.kind === "guardian" && bossPhase === 3) {

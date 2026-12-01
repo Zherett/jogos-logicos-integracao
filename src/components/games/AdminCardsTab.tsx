@@ -237,7 +237,7 @@ export function AdminCardsTab({
       foilDuplicatesSeededV2: true,
     };
     setDraft(nextCfg);
-    void onSaveConfig(nextCfg, { allowCardsCatalogWrite: addedCount > 0 });
+    void onSaveConfig(nextCfg, { domain: "cards", allowCardsCatalogWrite: addedCount > 0 });
   }, [cards, draft, onSaveConfig, setDraft]);
 
   async function persistConfig(

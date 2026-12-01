@@ -39,6 +39,7 @@ export const Route = createFileRoute("/ranking")({
 
 function RankingRouteComponent() {
   const { tab } = Route.useSearch();
+  const navigate = Route.useNavigate();
 
   return (
     <Suspense
@@ -48,7 +49,12 @@ function RankingRouteComponent() {
         </div>
       }
     >
-      <RankingView initialTab={tab ?? "medalhas"} />
+      <RankingView
+        initialTab={tab ?? "medalhas"}
+        onTabChange={(nextTab) => {
+          void navigate({ search: { tab: nextTab }, replace: true });
+        }}
+      />
     </Suspense>
   );
 }

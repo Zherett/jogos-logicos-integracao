@@ -296,6 +296,17 @@ export const RARITY_INFO: Record<
   },
 };
 
+/**
+ * Resolve metadados visuais da raridade com fallback seguro para `bronze`
+ * caso uma raridade desconhecida ou legada venha de payloads externos/customizados.
+ */
+export function getMedalRarityInfo(rarity?: MedalRarity | string | null) {
+  if (rarity && Object.prototype.hasOwnProperty.call(RARITY_INFO, rarity)) {
+    return RARITY_INFO[rarity as MedalRarity];
+  }
+  return RARITY_INFO.bronze;
+}
+
 /** XP bonus granted to the player immediately upon unlocking a medal of each rarity tier */
 export const MEDAL_XP_REWARDS: Record<MedalRarity, number> = {
   bronze: 10,
@@ -3102,7 +3113,7 @@ export function calculateMedalProgress(
       default:
         cur = 0;
     }
-    const target = req.threshold || 1;
+    const target = Math.max(1, Number(req.threshold) || 1);
     const pct = Math.min(100, Math.round((cur / target) * 100));
     return {
       percent: pct,
@@ -3111,7 +3122,6 @@ export function calculateMedalProgress(
   }
 
   const cond = medal.condition;
-  const enabledSet = getEnabledGameIdsSet(enabledGamesOverride);
   const statsMap = aggregateStatsByGame(stats, enabledGamesOverride);
   const effectiveStats = stats.length > 0 ? stats : ((profile as any).stats ?? []);
   const effectiveStatsMap =
@@ -3120,7 +3130,7 @@ export function calculateMedalProgress(
 
   switch (cond.type) {
     case "player_level": {
-      const target = cond.threshold ?? 2;
+      const target = Math.max(1, cond.threshold ?? 2);
       const eff = getEffectivePlayerProgression(profile, effectiveStats, enabledGamesOverride);
       const cur = Math.max(profile.level ?? 1, eff.level);
       const pct = Math.min(100, Math.round((cur / target) * 100));
@@ -3132,7 +3142,7 @@ export function calculateMedalProgress(
     case "game_best_level": {
       const gId = cond.gameId!;
       const row = effectiveStatsMap.get(gId);
-      const target = cond.threshold ?? 3;
+      const target = Math.max(1, cond.threshold ?? 3);
       if (!row || row.plays <= 0) {
         return {
           percent: 0,
@@ -3149,7 +3159,7 @@ export function calculateMedalProgress(
     case "game_flawless": {
       const gId = cond.gameId!;
       const row = effectiveStatsMap.get(gId);
-      const targetScore = cond.threshold ?? 30;
+      const targetScore = Math.max(1, cond.threshold ?? 30);
       if (row && row.flawless_wins >= 1 && row.best_score >= targetScore) {
         return {
           percent: 100,
@@ -3169,7 +3179,7 @@ export function calculateMedalProgress(
     case "game_match_count": {
       const gId = cond.gameId!;
       const cur = effectiveStatsMap.get(gId)?.plays ?? 0;
-      const target = cond.threshold ?? 10;
+      const target = Math.max(1, cond.threshold ?? 10);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3178,7 +3188,7 @@ export function calculateMedalProgress(
     }
     case "x1_wins_total": {
       const cur = profile.x1Wins ?? 0;
-      const target = cond.threshold ?? 1;
+      const target = Math.max(1, cond.threshold ?? 1);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3187,7 +3197,7 @@ export function calculateMedalProgress(
     }
     case "x1_wins_weekly": {
       const cur = profile.weeklyX1Wins ?? 0;
-      const target = cond.threshold ?? 5;
+      const target = Math.max(1, cond.threshold ?? 5);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3196,7 +3206,7 @@ export function calculateMedalProgress(
     }
     case "x1_matches_total": {
       const cur = profile.x1Matches ?? 0;
-      const target = cond.threshold ?? 1;
+      const target = Math.max(1, cond.threshold ?? 1);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3205,7 +3215,7 @@ export function calculateMedalProgress(
     }
     case "x1_win_streak": {
       const cur = Math.max(profile.x1BestWinStreak ?? 0, profile.x1WinStreak ?? 0);
-      const target = cond.threshold ?? 2;
+      const target = Math.max(1, cond.threshold ?? 2);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3214,7 +3224,7 @@ export function calculateMedalProgress(
     }
     case "x1_same_school_wins": {
       const cur = profile.x1SameSchoolWins ?? 0;
-      const target = cond.threshold ?? 1;
+      const target = Math.max(1, cond.threshold ?? 1);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3223,7 +3233,7 @@ export function calculateMedalProgress(
     }
     case "x1_other_school_wins": {
       const cur = profile.x1OtherSchoolWins ?? 0;
-      const target = cond.threshold ?? 1;
+      const target = Math.max(1, cond.threshold ?? 1);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3231,7 +3241,7 @@ export function calculateMedalProgress(
       };
     }
     case "x1_comeback_after_losses": {
-      const target = cond.threshold ?? 3;
+      const target = Math.max(1, cond.threshold ?? 3);
       const unlocked = target >= 5 ? Boolean(profile.x1Comeback5Unlocked) : Boolean(profile.x1Comeback3Unlocked || profile.x1Comeback5Unlocked);
       const curLoss = profile.x1LossStreak ?? 0;
       return {
@@ -3242,7 +3252,7 @@ export function calculateMedalProgress(
       };
     }
     case "completed_games_medals": {
-      const target = cond.threshold ?? 1;
+      const target = Math.max(1, cond.threshold ?? 1);
       const enabledSet = getEnabledGameIdsSet(enabledGamesOverride);
       const unlockedSet = new Set(
         (profile.unlockedMedals ?? [])
@@ -3264,7 +3274,7 @@ export function calculateMedalProgress(
         undefined,
         enabledGamesOverride,
       );
-      const target = cond.threshold ?? 3;
+      const target = Math.max(1, cond.threshold ?? 3);
       const pct = Math.min(100, Math.round((distinct / target) * 100));
       return {
         percent: pct,
@@ -3278,7 +3288,7 @@ export function calculateMedalProgress(
         undefined,
         enabledGamesOverride,
       ).size;
-      const target = cond.threshold ?? 3;
+      const target = Math.max(1, cond.threshold ?? 3);
       const pct = Math.min(100, Math.round((count / target) * 100));
       return {
         percent: pct,
@@ -3296,7 +3306,7 @@ export function calculateMedalProgress(
         const s = effectiveStatsMap.get(gId);
         return Boolean((s && s.plays > 0 && s.best_level >= 3) || unlockedSet.has(`game_${gId}_lvl_master`));
       }).length;
-      const target = cond.threshold ?? 10;
+      const target = Math.max(1, cond.threshold ?? 10);
       const pct = Math.min(100, Math.round((count / target) * 100));
       return {
         percent: pct,
@@ -3314,7 +3324,7 @@ export function calculateMedalProgress(
         const s = effectiveStatsMap.get(gId);
         return Boolean((s && s.plays >= 50) || unlockedSet.has(`game_${gId}_matches_50`));
       }).length;
-      const target = cond.threshold ?? 10;
+      const target = Math.max(1, cond.threshold ?? 10);
       const pct = Math.min(100, Math.round((count / target) * 100));
       return {
         percent: pct,
@@ -3323,7 +3333,7 @@ export function calculateMedalProgress(
     }
     case "max_daily_xp": {
       const cur = profile.dailyXp ?? 0;
-      const target = cond.threshold ?? 1000;
+      const target = Math.max(1, cond.threshold ?? 1000);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3332,7 +3342,7 @@ export function calculateMedalProgress(
     }
     case "daily_missions_completed": {
       const cur = Math.max(0, profile.dailyMissionsCompleted ?? 0);
-      const target = cond.threshold ?? 3;
+      const target = Math.max(1, cond.threshold ?? 3);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3341,7 +3351,7 @@ export function calculateMedalProgress(
     }
     case "weekly_missions_completed": {
       const cur = Math.max(0, profile.weeklyMissionsCompleted ?? 0);
-      const target = cond.threshold ?? 2;
+      const target = Math.max(1, cond.threshold ?? 2);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3350,7 +3360,7 @@ export function calculateMedalProgress(
     }
     case "streak_days": {
       const cur = Math.max(getPlayerStreakDays(profile), Math.floor(profile.dailyCheckInCount ?? 0));
-      const target = cond.threshold ?? 3;
+      const target = Math.max(1, cond.threshold ?? 3);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
         percent: pct,
@@ -3359,7 +3369,7 @@ export function calculateMedalProgress(
     }
     case "streak_medal_count": {
       const targetId = cond.targetMedalId;
-      const target = cond.threshold ?? 3;
+      const target = Math.max(1, cond.threshold ?? 3);
       let cur = 0;
       if (targetId && Array.isArray(profile.unlockedMedals)) {
         const found = profile.unlockedMedals.find((m: any) =>
@@ -3393,7 +3403,7 @@ export function calculateMedalProgress(
       };
     }
     case "tournament_rank_mastery": {
-      const threshold = cond.threshold ?? 61;
+      const threshold = Math.max(1, cond.threshold ?? 61);
       const isLevelEligible = (profile.level ?? 1) >= 3;
       const tourPlays = Array.isArray((profile as any)?.stats)
         ? (profile as any).stats.filter((s: any) => s?.mode === "torneio_semanal").reduce((sum: number, s: any) => sum + (s?.plays ?? 0), 0)
@@ -3419,7 +3429,7 @@ export function calculateMedalProgress(
     }
     case "total_medals_count": {
       const count = profile.unlockedMedals?.length ?? 0;
-      const target = cond.threshold ?? 50;
+      const target = Math.max(1, cond.threshold ?? 50);
       const pct = Math.min(100, Math.round((count / target) * 100));
       return {
         percent: pct,
@@ -3465,7 +3475,7 @@ export function calculateMedalProgress(
     }
     case "beta_tester_platina": {
       const games = aggregatedRows.filter((s) => s.plays >= 2).length;
-      const target = cond.threshold ?? 10;
+      const target = Math.max(1, cond.threshold ?? 10);
       const pct = Math.min(100, Math.round((games / target) * 100));
       return {
         percent: pct,
@@ -3474,7 +3484,7 @@ export function calculateMedalProgress(
     }
     case "beta_tester_heroi": {
       const games = aggregatedRows.filter((s) => s.plays >= 10).length;
-      const targetGames = cond.threshold ?? 10;
+      const targetGames = Math.max(1, cond.threshold ?? 10);
       const lvlTarget = 5;
       const lvlPct = Math.min(1, profile.level / lvlTarget);
       const gamesPct = Math.min(1, games / targetGames);
@@ -3487,7 +3497,7 @@ export function calculateMedalProgress(
     case "daily_post_cap_matches": {
       const todayKey = getLocalDateKey();
       const postCapToday = getDailyPostCapMatches(profile, todayKey);
-      const target = cond.threshold ?? 10;
+      const target = Math.max(1, cond.threshold ?? 10);
       const pct = Math.min(100, Math.round((postCapToday / target) * 100));
       return {
         percent: pct,
@@ -3495,7 +3505,7 @@ export function calculateMedalProgress(
       };
     }
     case "total_matches_played": {
-      const target = cond.threshold ?? 50;
+      const target = Math.max(1, cond.threshold ?? 50);
       const cur = Math.max(
         profile.matchesPlayed ?? 0,
         (profile as any).totalMatches ?? 0,
@@ -3508,7 +3518,7 @@ export function calculateMedalProgress(
       };
     }
     case "normal_matches_total": {
-      const target = cond.threshold ?? 100;
+      const target = Math.max(1, cond.threshold ?? 100);
       const cur = stats
         .filter((s) => s.mode !== "x1_online" && s.mode !== "torneio_semanal")
         .reduce((sum, s) => sum + (Number(s.plays) || 0), 0);
@@ -3519,7 +3529,7 @@ export function calculateMedalProgress(
       };
     }
     case "lifetime_coins": {
-      const target = cond.threshold ?? 100;
+      const target = Math.max(1, cond.threshold ?? 100);
       const cur = Math.max(profile.lifetimeCoins ?? 0, profile.coins ?? 0);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
@@ -3528,7 +3538,7 @@ export function calculateMedalProgress(
       };
     }
     case "coins_spent_total": {
-      const target = cond.threshold ?? 50;
+      const target = Math.max(1, cond.threshold ?? 50);
       const cur = Math.max(0, profile.coinsSpentTotal ?? 0);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
@@ -3537,7 +3547,7 @@ export function calculateMedalProgress(
       };
     }
     case "cosmetics_purchased_count": {
-      const target = cond.threshold ?? 1;
+      const target = Math.max(1, cond.threshold ?? 1);
       const cur = Array.isArray(profile.purchasedCosmeticIds) ? profile.purchasedCosmeticIds.length : 0;
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
@@ -3546,7 +3556,7 @@ export function calculateMedalProgress(
       };
     }
     case "chests_opened_total": {
-      const target = cond.threshold ?? 1;
+      const target = Math.max(1, cond.threshold ?? 1);
       const cur = Math.max(0, profile.chestsOpenedTotal ?? 0);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
@@ -3555,7 +3565,7 @@ export function calculateMedalProgress(
       };
     }
     case "packs_opened_total": {
-      const target = cond.threshold ?? 1;
+      const target = Math.max(1, cond.threshold ?? 1);
       const cur = Math.max(0, profile.packsOpenedTotal ?? 0);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
@@ -3564,7 +3574,7 @@ export function calculateMedalProgress(
       };
     }
     case "unique_cards_count": {
-      const target = cond.threshold ?? 10;
+      const target = Math.max(1, cond.threshold ?? 10);
       const cur = Object.values(profile.cards ?? {}).filter((qty) => (Number(qty) || 0) > 0).length;
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
@@ -3573,7 +3583,7 @@ export function calculateMedalProgress(
       };
     }
     case "total_cards_count": {
-      const target = cond.threshold ?? 20;
+      const target = Math.max(1, cond.threshold ?? 20);
       const cur = Object.values(profile.cards ?? {}).reduce((sum, qty) => sum + Math.max(0, Number(qty) || 0), 0);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
@@ -3582,7 +3592,7 @@ export function calculateMedalProgress(
       };
     }
     case "top5_weeks_count": {
-      const target = cond.threshold ?? 2;
+      const target = Math.max(1, cond.threshold ?? 2);
       const cur = getTop5TotalWeeks(profile);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {
@@ -3591,7 +3601,7 @@ export function calculateMedalProgress(
       };
     }
     case "top1_consecutive_weeks": {
-      const target = cond.threshold ?? 2;
+      const target = Math.max(1, cond.threshold ?? 2);
       const cur = getTop1ConsecutiveWeeks(profile);
       const pct = Math.min(100, Math.round((cur / target) * 100));
       return {

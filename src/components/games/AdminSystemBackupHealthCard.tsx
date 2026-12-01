@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button";
 import {
   exportFullAdminBackup,
   parseFullAdminBackup,
+  PROTECTED_ADMIN_COLLECTIONS,
+  type AdminConfigProtectedCollectionKey,
 } from "@/lib/admin-config-guard";
 import type { PlatformAdminConfig } from "@/lib/game-codes";
 import {
@@ -106,22 +108,34 @@ export function AdminSystemBackupHealthCard({
         ...draft,
         ...parsed.config,
       };
+      const emptyCollections: AdminConfigProtectedCollectionKey[] = PROTECTED_ADMIN_COLLECTIONS.filter(
+        (key) => {
+          const val = (restoredCfg as unknown as Record<string, unknown>)[key];
+          return Array.isArray(val) && val.length === 0;
+        },
+      );
       setDraft(restoredCfg);
       await onSaveConfig(restoredCfg, {
         domain: "all",
-        allowCardsCatalogWrite: (restoredCfg.cardsCatalog?.length ?? 0) > 0,
+        allowCardsCatalogWrite: true,
+        allowEmptyCardsCatalog: (restoredCfg.cardsCatalog?.length ?? 0) === 0,
+        allowEmptyCollections: emptyCollections,
         allowSeasonChange: false,
       });
 
+      let promoSyncWarning = "";
       if (Array.isArray(parsed.promoCodes) && parsed.promoCodes.length > 0) {
         saveLocalPromoCodes(parsed.promoCodes as PromoCodeItem[]);
-        await syncPromoCodesToPlayFab();
+        const promoSynced = await syncPromoCodesToPlayFab();
+        if (!promoSynced) {
+          promoSyncWarning = " (aviso: falha ao sincronizar códigos promocionais na nuvem)";
+        }
       }
 
       const cloudErr = getLastAdminCloudSyncError();
       const msg = cloudErr
         ? `⚠️ Restaurado localmente — erro ao publicar no PlayFab: ${cloudErr}`
-        : `✅ Backup completo restaurado e publicado na nuvem (${s.cardsCount} cartas, ${s.inboxMessagesCount} mensagens)!`;
+        : `✅ Backup completo restaurado e publicado na nuvem (${s.cardsCount} cartas, ${s.inboxMessagesCount} mensagens)!${promoSyncWarning}`;
       setStatusMsg(msg);
       onShowFeedback?.(msg);
       await refreshHealth();

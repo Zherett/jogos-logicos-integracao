@@ -17,20 +17,21 @@ import { useTeamSession } from "@/lib/use-team-session";
 import { updateBest, saveLastMatch, loadLastMatch, type LastMatch } from "@/lib/game-storage";
 import { playTone } from "@/lib/sound";
 import { useSafeTimeouts } from "@/lib/use-safe-timeouts";
+import {
+  COLOR_MEMORY_DIFFICULTY,
+  COLOR_MEMORY_DURATION,
+  advanceColorMemoryRound,
+  computeColorMemoryScore,
+  computeColorMemoryTiming,
+  generateColorSequence,
+  type ColorMemoryColor,
+  type ColorMemoryDifficulty,
+} from "@/lib/color-memory-logic";
 
-const DURATION = 120;
-const POINTS_CORRECT = 10;
-const POINTS_WRONG = 5;
-
-type Difficulty = "facil" | "normal" | "dificil";
-const DIFFICULTY: Record<Difficulty, { startLen: number; flash: number; gap: number; label: string; hint: string }> = {
-  facil:   { startLen: 2, flash: 780, gap: 380, label: "Fácil",  hint: "começa com 2 cores, bem devagar" },
-  normal:  { startLen: 3, flash: 620, gap: 300, label: "Normal", hint: "começa com 3 cores" },
-  dificil: { startLen: 4, flash: 480, gap: 220, label: "Difícil", hint: "começa com 4 cores, mais rápido" },
-};
-
-type Color = "green" | "red" | "blue" | "yellow";
-const COLORS: Color[] = ["green", "red", "blue", "yellow"];
+const DURATION = COLOR_MEMORY_DURATION;
+const DIFFICULTY = COLOR_MEMORY_DIFFICULTY;
+type Difficulty = ColorMemoryDifficulty;
+type Color = ColorMemoryColor;
 
 const COLOR_STYLES: Record<Color, { base: string; active: string; freq: number; label: string }> = {
   green:  { base: "bg-emerald-500",  active: "bg-emerald-300 shadow-[0_0_60px_20px_rgba(16,185,129,0.7)]", freq: 329.63, label: "Verde" },
@@ -48,14 +49,6 @@ interface Props {
 type Phase = "setup" | "countdown" | "playing";
 type SubPhase = "showing" | "input" | "correct" | "wrong" | "reveal";
 
-function randomSeq(len: number, avoid?: Color[]): Color[] {
-  for (let tries = 0; tries < 10; tries++) {
-    const s: Color[] = Array.from({ length: len }, () => COLORS[Math.floor(Math.random() * 4)]);
-    if (!avoid || avoid.length !== len || s.some((c, i) => c !== avoid[i])) return s;
-  }
-  return Array.from({ length: len }, () => COLORS[Math.floor(Math.random() * 4)]);
-}
-
 export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
   const [phase, setPhase] = useState<Phase>("countdown");
   const [difficulty, setDifficulty] = useState<Difficulty>(isRanked ? "dificil" : "facil");
@@ -64,13 +57,18 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
   const [bonusOn, setBonusOn] = useState(true);
   const [runId, setRunId] = useState(0);
   const [lastMatch, setLastMatch] = useState<LastMatch | null>(null);
-  const diffRef = useRef(DIFFICULTY[isRanked ? "dificil" : "facil"]);
-  diffRef.current = DIFFICULTY[isRanked ? "dificil" : difficulty];
+  const activeDiffRef = useRef<Difficulty>(isRanked ? "dificil" : "facil");
+  activeDiffRef.current = isRanked ? "dificil" : difficulty;
+
+  const wasRankedRef = useRef(Boolean(isRanked));
 
   useEffect(() => {
     if (isRanked) {
       setDifficulty("dificil");
+    } else if (wasRankedRef.current) {
+      setDifficulty("facil");
     }
+    wasRankedRef.current = Boolean(isRanked);
   }, [isRanked]);
 
   useEffect(() => { setLastMatch(loadLastMatch("memoria")); }, []);
@@ -96,7 +94,7 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
   /** How many rounds were already played with the current sequence length. */
   const roundAtLenRef = useRef(0);
 
-  const score = Math.max(0, correct * POINTS_CORRECT - wrong * POINTS_WRONG);
+  const score = computeColorMemoryScore(correct, wrong);
 
   const clock = useRoundClock(DURATION, running, () => {
     setRunning(false);
@@ -133,7 +131,7 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
     roundAtLenRef.current = 0;
     setFinished(false);
     setRunId((r) => r + 1);
-    const first = randomSeq(DIFFICULTY[difficulty].startLen);
+    const first = generateColorSequence(DIFFICULTY[activeDiffRef.current].startLen);
     seqRef.current = first;
     setSeq(first);
     setUserIdx(0);
@@ -159,7 +157,10 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
     setPhase("setup");
   }
 
-  const sessionEnd = useSessionEnd(team, backToSetup);
+  const sessionEnd = useSessionEnd(team, backToSetup, () => {
+    clearTimeouts();
+    setRunning(false);
+  });
 
   function playSequence(sequence: Color[], targetLevel: number, onDone?: () => void) {
     inputLockRef.current = true;
@@ -167,9 +168,10 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
     setSub("showing");
     setActive(null);
     // Speed scales gently with targetLevel explicit (sem closure obsoleta)
-    const d = diffRef.current;
-    const flashDur = Math.max(300, d.flash - (targetLevel - 1) * 25);
-    const gap = Math.max(140, d.gap - (targetLevel - 1) * 12);
+    const { flashMs: flashDur, gapMs: gap } = computeColorMemoryTiming(
+      activeDiffRef.current,
+      targetLevel,
+    );
     let t = 400;
     sequence.forEach((c) => {
       scheduleTimeout(() => {
@@ -224,9 +226,11 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
       if (bonusOn) clock.addBonus();
       // Each length is played twice before growing
       const currentLen = seqRef.current.length;
-      const grow = roundAtLenRef.current >= 1;
-      roundAtLenRef.current = grow ? 0 : roundAtLenRef.current + 1;
-      const newLen = grow ? currentLen + 1 : currentLen;
+      const { nextLen: newLen, nextRoundAtLen } = advanceColorMemoryRound(
+        currentLen,
+        roundAtLenRef.current,
+      );
+      roundAtLenRef.current = nextRoundAtLen;
       const nextLevel = levelRef.current + 1;
       levelRef.current = nextLevel;
       setBestStreak((b) => Math.max(b, currentLen));
@@ -235,7 +239,7 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
       scheduleTimeout(() => playTone(659.25, 0.15), 150);
       scheduleTimeout(() => playTone(783.99, 0.2), 300);
       scheduleTimeout(() => {
-        const next = randomSeq(newLen, seqRef.current);
+        const next = generateColorSequence(newLen, seqRef.current);
         seqRef.current = next;
         setSeq(next);
         playSequence(next, nextLevel);
@@ -301,7 +305,7 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
           <ul className="list-disc pl-5 space-y-1 text-muted-foreground">
             <li>Observe a sequência de cores acender.</li>
             <li>Quando aparecer <b>Sua vez!</b>, repita a sequência clicando nos quadrantes.</li>
-            <li>Cada acerto aumenta o tamanho da sequência.</li>
+            <li>A cada 2 acertos o tamanho da sequência aumenta.</li>
             <li>Você tem 2 minutos — quanto mais acertar, maior a pontuação.</li>
           </ul>
         </div>

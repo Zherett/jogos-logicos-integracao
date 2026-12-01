@@ -65,10 +65,15 @@ export function VariableHuntGame({ onExit, onStatsChange, isRanked }: Props) {
   const [phase, setPhase] = useState<"setup" | "countdown" | "playing">("countdown");
   const [startLevel, setStartLevel] = useState(isRanked ? 5 : 1);
 
+  const wasRankedRef = useRef(Boolean(isRanked));
+
   useEffect(() => {
     if (isRanked) {
       setStartLevel(5);
+    } else if (wasRankedRef.current) {
+      setStartLevel(1);
     }
+    wasRankedRef.current = Boolean(isRanked);
   }, [isRanked]);
   const [lastMatch, setLastMatch] = useState<LastMatch | null>(null);
   const [teamConfig, setTeamConfig] = useState<TeamConfig>(NORMAL_CONFIG);
@@ -181,7 +186,10 @@ export function VariableHuntGame({ onExit, onStatsChange, isRanked }: Props) {
     setPhase("setup");
   }
 
-  const sessionEnd = useSessionEnd(team, backToSetup);
+  const sessionEnd = useSessionEnd(team, backToSetup, () => {
+    clearTimeouts();
+    setRunning(false);
+  });
 
   function spawnSparkles() {
     const items = Array.from({ length: 10 }, (_, i) => ({

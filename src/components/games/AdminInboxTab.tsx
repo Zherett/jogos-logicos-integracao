@@ -74,7 +74,7 @@ import {
   type ScheduledInboxRule,
   type ScheduleRecurrenceType,
 } from "@/lib/scheduled-inbox";
-import { getAllAvailableMedals, RARITY_INFO } from "@/lib/medals-catalog";
+import { getAllAvailableMedals } from "@/lib/medals-catalog";
 import { MedalPicker } from "./MedalPicker";
 import { loadAdminConfig } from "@/lib/game-codes";
 import { ALL_GAME_IDS, GAME_NAMES, type GameId } from "@/lib/game-storage";
@@ -82,7 +82,7 @@ import { loadSpecialEvents, loadRecurringEvents } from "@/lib/custom-events";
 import {
   SCHOOLS,
   AGE_STAGES,
-  stageForPlayer,
+  stageForProfile,
   levelProgress,
 } from "@/lib/player-profile";
 import {
@@ -579,7 +579,10 @@ export function AdminInboxTab({ registeredStudents = [], onBroadcastSent }: Prop
               inboxMessages: allMsgs.slice(0, INBOX_RETENTION_LIMIT),
               canceledInboxMessageIds: canceledIds,
             },
-            { domain: "inbox" },
+            {
+              domain: "inbox",
+              ...(allMsgs.length === 0 ? { allowEmptyCollections: ["inboxMessages"] as const } : {}),
+            },
           );
         } catch (err) {
           console.warn("Aviso ao salvar configuração remota após cancelamento:", err);
@@ -689,7 +692,7 @@ export function AdminInboxTab({ registeredStudents = [], onBroadcastSent }: Prop
       // Filtro de Etapa
       if (recipientMode === "stage" && selectedStage !== "TODAS") {
         try {
-          const stInfo = stageForPlayer(student.school, student.birthdate, new Date(), student.ageStage);
+          const stInfo = stageForProfile(student);
           if (stInfo.id !== selectedStage && stInfo.shortLabel !== selectedStage) {
             return false;
           }
@@ -730,7 +733,7 @@ export function AdminInboxTab({ registeredStudents = [], onBroadcastSent }: Prop
     const counts: Record<string, number> = {};
     for (const st of studentsList) {
       try {
-        const info = stageForPlayer(st.school, st.birthdate, new Date(), st.ageStage);
+        const info = stageForProfile(st);
         counts[info.id] = (counts[info.id] || 0) + 1;
       } catch {
         /* ignore */
@@ -1695,7 +1698,7 @@ export function AdminInboxTab({ registeredStudents = [], onBroadcastSent }: Prop
                   const isChecked = selectedStudentIds.has(student.id);
                   let stageText = "Geral";
                   try {
-                    const stInfo = stageForPlayer(student.school, student.birthdate, new Date(), student.ageStage);
+                    const stInfo = stageForProfile(student);
                     stageText = stInfo.shortLabel || "Geral";
                   } catch {
                     stageText = "Geral";
@@ -4451,24 +4454,32 @@ export function AdminInboxTab({ registeredStudents = [], onBroadcastSent }: Prop
                               <span>
                                 {rew.type === "points"
                                   ? `🪙 +${rew.pointsAmount} Pontos`
-                                  : rew.type === "coins"
-                                    ? `🪙 +${rew.pointsAmount} Moedas da Loja`
-                                    : rew.type === "medal"
-                                      ? `🏅 Medalha: ${
-                                          availableMedals.find((m) => m.id === rew.medalId)?.title ??
-                                          rew.medalId
-                                        }`
-                                      : rew.type === "future_item"
+                                  : rew.type === "xp"
+                                    ? `⚡ +${rew.pointsAmount} XP`
+                                    : rew.type === "coins"
+                                      ? `🪙 +${rew.pointsAmount} Moedas da Loja`
+                                      : rew.type === "cosmetic"
                                         ? (() => {
-                                            const idata = rew.itemData as { itemName?: string; itemCategory?: string; quantity?: number } | undefined;
-                                            if (idata?.itemName) {
-                                              return idata.itemCategory === "cosmetic"
-                                                ? `✨ ${idata.itemName}`
-                                                : `📦 ${idata.quantity ?? 1}x ${idata.itemName}`;
-                                            }
-                                            return "📦 Item Especial";
+                                            const idata = rew.itemData as { itemName?: string } | undefined;
+                                            const kindLabel = rew.cosmeticKind === "aura" ? "Aura" : "Avatar";
+                                            return `✨ ${idata?.itemName || rew.cosmeticId || kindLabel}`;
                                           })()
-                                        : "📦 Item Especial"}
+                                        : rew.type === "medal"
+                                          ? `🏅 Medalha: ${
+                                              availableMedals.find((m) => m.id === rew.medalId)?.title ??
+                                              rew.medalId
+                                            }`
+                                          : rew.type === "future_item"
+                                            ? (() => {
+                                                const idata = rew.itemData as { itemName?: string; itemCategory?: string; quantity?: number } | undefined;
+                                                if (idata?.itemName) {
+                                                  return idata.itemCategory === "cosmetic"
+                                                    ? `✨ ${idata.itemName}`
+                                                    : `📦 ${idata.quantity ?? 1}x ${idata.itemName}`;
+                                                }
+                                                return "📦 Item Especial";
+                                              })()
+                                            : "📦 Item Especial"}
                               </span>
                             </div>
                             {rew.isSecret && (

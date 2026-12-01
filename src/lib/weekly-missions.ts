@@ -2,6 +2,7 @@ import { ALL_GAME_IDS, type GameId } from "./game-storage.ts";
 import type { AdminConfig } from "./game-codes.ts";
 import type { PlayerProfile } from "./playfab.ts";
 import { getTournamentRank, getWeekInfo, TOURNAMENT_RANKS } from "./weekly-tournament.ts";
+import { getOfficialNow } from "./official-time.ts";
 import { awardCareerPoints, awardCoins } from "./career-points.ts";
 
 export type WeeklyMissionType =
@@ -96,7 +97,7 @@ export function recordMatchIntoWeeklyMissions(
     hasRealParticipation?: boolean;
   },
 ): WeeklyMissionProgressState {
-  const weekKey = args.weekKey ?? getWeekInfo(args.now ?? new Date()).weekKey;
+  const weekKey = args.weekKey ?? getWeekInfo(args.now ?? getOfficialNow()).weekKey;
   const rankBefore = resolveRankIndex(args.tournamentPointsBefore, args.tournamentRankIdBefore);
   const rankAfter = resolveRankIndex(args.tournamentPointsAfter, args.tournamentRankIdAfter);
 
@@ -155,7 +156,7 @@ export function recordDailyMissionCompletedIntoWeekly(
     tournamentRankId?: string;
   },
 ): WeeklyMissionProgressState {
-  const weekKey = explicitWeekKey ?? getWeekInfo(now ?? new Date()).weekKey;
+  const weekKey = explicitWeekKey ?? getWeekInfo(now ?? getOfficialNow()).weekKey;
   const initialRank =
     options?.tournamentPoints !== undefined || options?.tournamentRankId
       ? resolveRankIndex(options.tournamentPoints, options.tournamentRankId)
@@ -336,7 +337,7 @@ export function generateWeeklyMissions(args: {
   weekKey?: string;
   weekIndex?: number;
 }): WeeklyMission[] {
-  const weekInfo = getWeekInfo(args.now ?? new Date());
+  const weekInfo = getWeekInfo(args.now ?? getOfficialNow());
   const weekKey = args.weekKey ?? weekInfo.weekKey;
   const cfgAny = args.adminConfig as
     | {
@@ -436,7 +437,7 @@ export function claimWeeklyMissionForProfile(
     weekIndex?: number;
   },
 ): ClaimWeeklyMissionResult {
-  const weekInfo = getWeekInfo(args?.now ?? new Date());
+  const weekInfo = getWeekInfo(args?.now ?? getOfficialNow());
   const weekKey = args?.weekKey ?? weekInfo.weekKey;
   const missions = generateWeeklyMissions({
     profile,
@@ -499,7 +500,7 @@ function buildWeeklyMissionsList(args: {
   weekKey?: string;
   weekIndex?: number;
 }): WeeklyMission[] {
-  const weekInfo = getWeekInfo(args.now ?? new Date());
+  const weekInfo = getWeekInfo(args.now ?? getOfficialNow());
   const weekKey = args.weekKey ?? weekInfo.weekKey;
   const weekIndex = args.weekIndex ?? weekInfo.weekIndex;
   const weekProgress =

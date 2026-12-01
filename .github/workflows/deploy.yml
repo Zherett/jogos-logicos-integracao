@@ -35,7 +35,22 @@ jobs:
       - name: Run TypeScript typecheck
         run: npm run typecheck
 
-      - name: Run unit tests
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run unit tests (America/Manaus)
+        env:
+          TZ: America/Manaus
+        run: npm test
+
+      - name: Run unit tests (America/Sao_Paulo)
+        env:
+          TZ: America/Sao_Paulo
+        run: npm test
+
+      - name: Run unit tests (UTC)
+        env:
+          TZ: UTC
         run: npm test
 
       - name: Build static SPA for GitHub Pages

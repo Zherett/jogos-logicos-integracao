@@ -35,7 +35,7 @@ import {
   type SystemInboxMessage,
   type InboxReward,
 } from "@/lib/inbox-messages";
-import { getAllAvailableMedals, RARITY_INFO } from "@/lib/medals-catalog";
+import { getAllAvailableMedals, getMedalRarityInfo } from "@/lib/medals-catalog";
 import { canAccessShopAndCustomization } from "@/lib/daily-rewards";
 import { usePlayerAuth } from "@/lib/player-auth";
 import {
@@ -805,6 +805,11 @@ export function PlayerInboxModal({ open, onOpenChange }: Props) {
                                   🏅
                                 </div>
                               )}
+                              {rew.type === "cosmetic" && (
+                                <div className="grid h-11 w-11 place-items-center rounded-2xl bg-fuchsia-500/20 text-2xl shrink-0">
+                                  ✨
+                                </div>
+                              )}
                               {rew.type === "future_item" && (
                                 <div className="grid h-11 w-11 place-items-center rounded-2xl bg-secondary text-2xl shrink-0">
                                   📦
@@ -822,6 +827,12 @@ export function PlayerInboxModal({ open, onOpenChange }: Props) {
                                   {rew.type === "coins" && (
                                     <span>+{rew.pointsAmount} Moedas da Loja</span>
                                   )}
+                                  {rew.type === "cosmetic" && (() => {
+                                    const idata = rew.itemData as { itemName?: string } | undefined;
+                                    const kindLabel = rew.cosmeticKind === "aura" ? "Aura" : "Avatar";
+                                    const label = idata?.itemName || rew.cosmeticId || kindLabel;
+                                    return <span>Cosmético: {label}</span>;
+                                  })()}
                                   {rew.type === "medal" && (() => {
                                     const itemData = rew.itemData as { tournamentMedal?: { label?: string; bonusXpAwarded?: number } } | undefined;
                                     const tourMedal = itemData?.tournamentMedal;
@@ -857,14 +868,16 @@ export function PlayerInboxModal({ open, onOpenChange }: Props) {
                                     : rew.type === "xp"
                                       ? "XP será somado ao seu progresso de nível e temporada"
                                       : rew.type === "coins"
-                                      ? "Moedas serão adicionadas à sua carteira da Loja"
-                                      : rew.type === "future_item"
-                                        ? inventoryOpen
-                                          ? "Será adicionado diretamente ao seu inventário/visual"
-                                          : "Guardado com segurança no seu Inventário — ficará disponível assim que a Loja for liberada!"
-                                        : (rew.itemData as { tournamentMedal?: { bonusXpAwarded?: number } } | undefined)?.tournamentMedal
-                                          ? `+${(rew.itemData as { tournamentMedal?: { bonusXpAwarded?: number } }).tournamentMedal?.bonusXpAwarded ?? 0} XP Extra e Medalha de Pódio Oficial`
-                                          : "Adicionada à sua galeria de troféus e medalhas"}
+                                        ? "Moedas serão adicionadas à sua carteira da Loja"
+                                        : rew.type === "cosmetic"
+                                          ? "Cosmético exclusivo para o seu perfil (com compensação em moedas se já possuído)"
+                                          : rew.type === "future_item"
+                                            ? inventoryOpen
+                                              ? "Será adicionado diretamente ao seu inventário/visual"
+                                              : "Guardado com segurança no seu Inventário — ficará disponível assim que a Loja for liberada!"
+                                            : (rew.itemData as { tournamentMedal?: { bonusXpAwarded?: number } } | undefined)?.tournamentMedal
+                                              ? `+${(rew.itemData as { tournamentMedal?: { bonusXpAwarded?: number } }).tournamentMedal?.bonusXpAwarded ?? 0} XP Extra e Medalha de Pódio Oficial`
+                                              : "Adicionada à sua galeria de troféus e medalhas"}
                                 </div>
                               </div>
                             </div>
@@ -985,6 +998,21 @@ export function PlayerInboxModal({ open, onOpenChange }: Props) {
                       </div>
                     </>
                   )}
+                  {rew.type === "cosmetic" && (() => {
+                    const idata = rew.itemData as { itemName?: string } | undefined;
+                    const kindLabel = rew.cosmeticKind === "aura" ? "Aura" : "Avatar";
+                    const label = idata?.itemName || rew.cosmeticId || kindLabel;
+                    return (
+                      <>
+                        <div className="font-display text-xl font-black text-fuchsia-600 dark:text-fuchsia-400">
+                          ✨ {label}
+                        </div>
+                        <div className="text-xs text-muted-foreground font-semibold">
+                          Desbloqueado na sua coleção de Personalização
+                        </div>
+                      </>
+                    );
+                  })()}
                   {rew.type === "future_item" && (() => {
                     const idata = rew.itemData as { itemName?: string; itemCategory?: string; quantity?: number } | undefined;
                     const label = idata?.itemName
@@ -1019,7 +1047,7 @@ export function PlayerInboxModal({ open, onOpenChange }: Props) {
                       );
                     }
                     const def = allCatalogMedals.find((m) => m.id === rew.medalId);
-                    const rarity = def ? RARITY_INFO[def.rarity] : RARITY_INFO.ouro;
+                    const rarity = getMedalRarityInfo(def ? def.rarity : "ouro");
                     return (
                       <>
                         <div className="font-display text-xl font-black text-primary">

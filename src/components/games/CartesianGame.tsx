@@ -114,7 +114,10 @@ export function CartesianGame({ onExit, onStatsChange, isRanked }: Props) {
     setRunning(false); setFinished(false); setPhase("setup");
   }
 
-  const sessionEnd = useSessionEnd(team, backToSetup);
+  const sessionEnd = useSessionEnd(team, backToSetup, () => {
+    clearAll();
+    setRunning(false);
+  });
 
   function nextQuestion(lvl: number) {
     setSelected(null);

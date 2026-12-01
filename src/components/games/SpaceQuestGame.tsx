@@ -470,22 +470,39 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
 
       const now = Date.now();
 
-      // Atualiza nowTimestamp apenas quando há temporizadores visuais ativos (ampulheta ou escudo)
+      // Atualiza nowTimestamp e limpa refs/estados expirados para evitar congelamento ou tic-tac infinito
       const hActiveEnd = hourglassActiveEndsAtRef.current;
       const hCoolEnd = hourglassCooldownEndsAtRef.current;
       const sCoolEnd = shieldCooldownEndsAtRef.current;
+      let expiredTimer = false;
+      if (hActiveEnd !== null && now >= hActiveEnd) {
+        hourglassActiveEndsAtRef.current = null;
+        setHourglassActiveEndsAt(null);
+        expiredTimer = true;
+      }
+      if (hCoolEnd !== null && now >= hCoolEnd) {
+        hourglassCooldownEndsAtRef.current = null;
+        setHourglassCooldownEndsAt(null);
+        expiredTimer = true;
+      }
+      if (sCoolEnd !== null && now >= sCoolEnd) {
+        shieldCooldownEndsAtRef.current = null;
+        setShieldCooldownEndsAt(null);
+        expiredTimer = true;
+      }
       const hasActiveTimers =
-        (hActiveEnd !== null && now < hActiveEnd + 250) ||
-        (hCoolEnd !== null && now < hCoolEnd + 250) ||
-        (sCoolEnd !== null && now < sCoolEnd + 250);
+        (hourglassActiveEndsAtRef.current !== null && now < hourglassActiveEndsAtRef.current + 250) ||
+        (hourglassCooldownEndsAtRef.current !== null && now < hourglassCooldownEndsAtRef.current + 250) ||
+        (shieldCooldownEndsAtRef.current !== null && now < shieldCooldownEndsAtRef.current + 250);
 
-      if (hasActiveTimers && now - lastTimestampUpdateRef.current >= 100) {
+      if (expiredTimer || (hasActiveTimers && now - lastTimestampUpdateRef.current >= 100)) {
         lastTimestampUpdateRef.current = now;
         setNowTimestamp(now);
       }
 
       // Efeito da ampulheta: se ativa, velocidade cai 50%
-      const isSlowMotion = hActiveEnd !== null && now < hActiveEnd;
+      const activeHourglassEnd = hourglassActiveEndsAtRef.current;
+      const isSlowMotion = activeHourglassEnd !== null && now < activeHourglassEnd;
       const speedFactor = isSlowMotion ? SLOW_MOTION_SPEED_MULT : 1.0;
 
       const rawDt = (time - lastFrameTimeRef.current) / 1000;
@@ -965,6 +982,7 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
     if (phase !== "playing") return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       const key = e.key.toUpperCase();
       const currentTargetId = activeTargetIdRef.current;
       if (!currentTargetId) return;

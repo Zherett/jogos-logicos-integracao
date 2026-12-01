@@ -321,17 +321,24 @@ describe("Motor da Masmorra (Expedição Lógica)", () => {
       rng: makeDeterministicRng(15),
     }).state;
 
-    // Simula escudo absorvendo 1º dano e depois derrota
+    // Simula escudo absorvendo 1º dano e depois derrota real (hp === 0 -> active === false)
     const dmg1 = applyEncounterDamage(st.currentRun!, 25, aggregateDungeonLoadout(cards));
     assert.equal(dmg1.absorbedByShield, true);
     assert.equal(dmg1.damageTaken, 0);
     st.currentRun = dmg1.run;
     st.currentRun.tempBackpack = { paper_fragment: 10, arcane_dust: 10 };
+    st.currentRun.tempCoins = 20;
+
+    const lethal = applyEncounterDamage(st.currentRun, 500, aggregateDungeonLoadout(cards));
+    assert.equal(lethal.run.hp, 0);
+    st.currentRun = lethal.run;
 
     const defeatRes = resolveDungeonDefeat(st, cards);
     assert.ok(defeatRes.retentionRate > 0.3);
     assert.equal(defeatRes.state.currentRun, null);
     assert.ok((defeatRes.keptResources.paper_fragment ?? 0) >= 5);
+    assert.ok(defeatRes.keptCoins >= 10);
+    assert.ok((defeatRes.state.permanentResources.paper_fragment ?? 0) >= 5);
     assert.equal(
       (defeatRes.keptResources.paper_fragment ?? 0) +
         (defeatRes.lostResources.paper_fragment ?? 0),

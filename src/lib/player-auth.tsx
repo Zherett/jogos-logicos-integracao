@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -29,6 +30,9 @@ import {
 } from "./game-codes";
 import {
   CLOUD_SESSION_EXPIRED_EVENT,
+  checkAdminPinRateLimit,
+  clearCachedAdminPlayFabTicket,
+  clearServerVerifiedAdminTickets,
   executeActivitySeasonReset,
   executeRankedSeasonResetAsync,
   executeRankingReset,
@@ -45,6 +49,8 @@ import {
   playfabUpdatePlayerCards,
   playfabUnlockGames,
   pushAdminConfigToPlayFab,
+  recordAdminPinFailure,
+  resetAdminPinRateLimit,
   setAdminUnlockedSession,
   syncAdminConfigFromPlayFab,
   syncPlayFabServerClock,
@@ -125,7 +131,10 @@ interface AuthValue {
   awardSpaceQuestMedal: (
     medalId: SpaceQuestMedalId,
   ) => Promise<{ success: boolean; medal?: MedalDefinition; profile?: PlayerProfile }>;
-  updateAdminConfig: (next: PlatformAdminConfig, options?: PushAdminConfigOptions) => Promise<void>;
+  updateAdminConfig: (
+    next: PlatformAdminConfig,
+    options?: PushAdminConfigOptions,
+  ) => Promise<PlatformAdminConfig>;
   triggerReset: (options: {
     clearXp: boolean;
     newSeasonName?: string;
@@ -153,6 +162,30 @@ export function usePlayerAuth() {
   return ctx;
 }
 
+const ADMIN_PANEL_LOCKED_KEY = "desafios-admin-panel-locked-v1";
+
+function readInitialAdminPanelLocked(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.sessionStorage?.getItem(ADMIN_PANEL_LOCKED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function persistAdminPanelLocked(locked: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (locked) {
+      window.sessionStorage?.setItem(ADMIN_PANEL_LOCKED_KEY, "1");
+    } else {
+      window.sessionStorage?.removeItem(ADMIN_PANEL_LOCKED_KEY);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 export function PlayerAuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
@@ -160,7 +193,14 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
   const [stats, setStats] = useState<GameStatRow[]>([]);
   const [adminConfig, setAdminConfig] = useState<PlatformAdminConfig>(() => loadAdminConfig());
   const [adminPinUnlocked, setAdminPinUnlocked] = useState(false);
-  const [adminPanelLocked, setAdminPanelLocked] = useState(false);
+  const [adminPanelLocked, setAdminPanelLocked] = useState<boolean>(() => readInitialAdminPanelLocked());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [sessionKickedTime, setSessionKickedTime] = useState<string | null>(null);
   const [cloudSessionExpired, setCloudSessionExpired] = useState(false);
   const [reauthPassword, setReauthPassword] = useState("");
@@ -180,11 +220,13 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
 
   const loadState = useCallback(async () => {
     const syncedCfg = await syncAdminConfigFromPlayFab();
+    if (!mountedRef.current) return;
     setAdminConfig(syncedCfg);
     setAdminPinUnlocked(isAdminUnlockedSession());
 
     const active = getActiveAccount();
     if (active) {
+      const expectedId = active.profile.id;
       setProfile({ ...active.profile });
       setUnlocked([...active.unlocked]);
       setStats([...active.stats]);
@@ -193,8 +235,9 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
         void syncPlayFabServerClock();
         const targetId = active.profile.nickNormalized || active.profile.id;
         void syncSinglePlayerFromPlayFab(targetId).then(() => {
+          if (!mountedRef.current) return;
           const synced = getActiveAccount();
-          if (synced) {
+          if (synced && synced.profile.id === expectedId) {
             setProfile({ ...synced.profile });
             setUnlocked([...synced.unlocked]);
             setStats([...synced.stats]);
@@ -223,13 +266,17 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
       syncCloudSessionStatus(Boolean(getActiveAccount()));
       if (Date.now() - lastFocusSync < 30_000) return; // no máximo 1 consulta a cada 30s
       lastFocusSync = Date.now();
-      void syncAdminConfigFromPlayFab().then((cfg) => setAdminConfig(cfg));
+      void syncAdminConfigFromPlayFab().then((cfg) => {
+        if (mountedRef.current) setAdminConfig(cfg);
+      });
       const active = getActiveAccount();
       if (active && isPlayFabConfigured() && hasValidCloudSessionTicket()) {
+        const expectedId = active.profile.id;
         const targetId = active.profile.nickNormalized || active.profile.id;
         void syncSinglePlayerFromPlayFab(targetId).then(() => {
+          if (!mountedRef.current) return;
           const synced = getActiveAccount();
-          if (synced) {
+          if (synced && synced.profile.id === expectedId) {
             setProfile({ ...synced.profile });
             setUnlocked([...synced.unlocked]);
             setStats([...synced.stats]);
@@ -257,10 +304,16 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
       // Propaga mudanças de rolloutFlags e configuração ADM para alunos ativos em TODAS as rotas a cada 30s
       if (isPlayFabConfigured() && nowMs - lastCloudPollAt >= 30_000) {
         lastCloudPollAt = nowMs;
-        void syncAdminConfigFromPlayFab().then((cfg) => setAdminConfig(cfg));
+        void syncAdminConfigFromPlayFab().then((cfg) => {
+          if (mountedRef.current) setAdminConfig(cfg);
+        });
       }
       const cfg = loadAdminConfig();
-      if (cfg.scheduledResetAt && nowMs >= new Date(cfg.scheduledResetAt).getTime()) {
+      if (
+        cfg.autoRenewSeason === true &&
+        cfg.scheduledResetAt &&
+        nowMs >= new Date(cfg.scheduledResetAt).getTime()
+      ) {
         void loadState();
       }
     }, 15_000);
@@ -277,6 +330,7 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
     if (res.error || !res.account) {
       return { error: res.error ?? "Não foi possível criar o perfil." };
     }
+    persistAdminPanelLocked(false);
     setAdminPanelLocked(false);
     setProfile({ ...res.account.profile });
     setUnlocked([...res.account.unlocked]);
@@ -293,7 +347,9 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
         needsRecovery: res.needsRecovery,
       };
     }
+    persistAdminPanelLocked(false);
     setAdminPanelLocked(false);
+    setAdminPinUnlocked(isAdminUnlockedSession());
     setProfile({ ...res.account.profile });
     setUnlocked([...res.account.unlocked]);
     setStats([...res.account.stats]);
@@ -331,6 +387,7 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
       });
     }
     playfabSignOut();
+    persistAdminPanelLocked(false);
     setProfile(null);
     setUnlocked([]);
     setStats([]);
@@ -347,13 +404,22 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
     };
     const onStorage = (evt: StorageEvent) => {
       syncCloudSessionStatus(Boolean(getActiveAccount()));
+      if (evt.key === "desafios-admin-auth-until-v1") {
+        setAdminPinUnlocked(isAdminUnlockedSession());
+      }
       if (!evt.key || evt.key === "desafios-playfab-registry-v1" || evt.key === "desafios-playfab-session-v1") {
         const latest = getActiveAccount();
         if (latest) {
           setProfile({ ...latest.profile });
           setUnlocked([...latest.unlocked]);
           setStats([...latest.stats]);
+          setAdminPinUnlocked(isAdminUnlockedSession());
         } else {
+          persistAdminPanelLocked(false);
+          clearCachedAdminPlayFabTicket();
+          clearServerVerifiedAdminTickets();
+          setAdminPinUnlocked(false);
+          setAdminPanelLocked(false);
           setProfile(null);
           setUnlocked([]);
           setStats([]);
@@ -517,6 +583,7 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
       async (next: PlatformAdminConfig, options?: PushAdminConfigOptions) => {
         const saved = await pushAdminConfigToPlayFab(next, options);
         setAdminConfig(saved);
+        return saved;
       },
       [],
     );
@@ -569,20 +636,27 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
   );
 
   const unlockAdminWithPin = useCallback((pin: string) => {
+    const rl = checkAdminPinRateLimit();
+    if (rl.blocked) return false;
+
     const clean = pin.trim().toUpperCase();
     const expected = getAdminPin().toUpperCase();
     // Desacoplado do masterCode (código de professores para liberar jogos NÃO destrava o Painel ADM!)
-    if (clean.length >= 4 && clean === expected) {
+    if (expected.length >= 4 && clean.length >= 4 && clean === expected) {
+      resetAdminPinRateLimit();
+      persistAdminPanelLocked(false);
       setAdminUnlockedSession(true);
       setAdminPinUnlocked(true);
       setAdminPanelLocked(false);
       return true;
     }
+    recordAdminPinFailure();
     return false;
   }, []);
 
   const lockAdmin = useCallback(() => {
     setAdminUnlockedSession(false);
+    persistAdminPanelLocked(true);
     setAdminPinUnlocked(false);
     setAdminPanelLocked(true);
   }, []);

@@ -54,6 +54,11 @@ export function TeamSetup({ value, onChange, locked }: Props) {
     if (j < 0 || j >= value.teams.length) return;
     const next = [...value.teams];
     [next[i], next[j]] = [next[j], next[i]];
+    if (preset === "custom" && j < customNames.length && i < customNames.length) {
+      const nextNames = [...customNames];
+      [nextNames[i], nextNames[j]] = [nextNames[j], nextNames[i]];
+      setCustomNames(nextNames);
+    }
     onChange({ ...value, teams: next });
   }
 

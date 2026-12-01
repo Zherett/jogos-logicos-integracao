@@ -65,6 +65,7 @@ export function PercentGame({ onExit, onStatsChange, isRanked }: Props) {
 
   const [running, setRunning] = useState(false);
   const [finished, setFinished] = useState(false);
+  const [finalUsedTime, setFinalUsedTime] = useState<number | null>(null);
   const [correct, setCorrect] = useState(0);
   const [wrong, setWrong] = useState(0);
   const [level, setLevel] = useState(1);
@@ -86,6 +87,7 @@ export function PercentGame({ onExit, onStatsChange, isRanked }: Props) {
   const timersRef = useRef<number[]>([]);
   const lockRef = useRef(false);
   const streakRef = useRef(0);
+  const clockBonusRef = useRef(0);
   const modeRef = useRef<Mode>("porcentagem");
   modeRef.current = isRanked ? "porcentagem" : mode;
 
@@ -98,12 +100,14 @@ export function PercentGame({ onExit, onStatsChange, isRanked }: Props) {
   const score = Math.max(0, correct * POINTS_CORRECT - wrong * POINTS_WRONG);
 
   const clock = useRoundClock(DURATION, running, () => {
+    setFinalUsedTime(Math.max(0, DURATION + clockBonusRef.current));
     setRunning(false);
     setFinished(true);
     clearTimers();
   }, BONUS_STEP, BONUS_MAX);
+  clockBonusRef.current = clock.bonus;
 
-  const usedTime = Math.max(0, DURATION + clock.bonus - clock.time);
+  const usedTime = finalUsedTime ?? Math.max(0, DURATION + clock.bonus - clock.time);
 
   function clearTimers() {
     timersRef.current.forEach((t) => window.clearTimeout(t));
@@ -193,6 +197,7 @@ export function PercentGame({ onExit, onStatsChange, isRanked }: Props) {
     }
     setCorrect(0); setWrong(0); setStreak(0); setBestStreak(0);
     setLevel(1); setDone(0);
+    setFinalUsedTime(null);
     setFinished(false);
     setRunId((r) => r + 1);
     setPhase("playing");
@@ -203,6 +208,7 @@ export function PercentGame({ onExit, onStatsChange, isRanked }: Props) {
   function replayWithCountdown() {
     team.advance();
     clearTimers();
+    setFinalUsedTime(null);
     setFinished(false);
     setRunning(false);
     setPhase("countdown");
@@ -211,11 +217,15 @@ export function PercentGame({ onExit, onStatsChange, isRanked }: Props) {
   function backToSetup() {
     clearTimers();
     setRunning(false);
+    setFinalUsedTime(null);
     setFinished(false);
     setPhase("setup");
   }
 
-  const sessionEnd = useSessionEnd(team, backToSetup);
+  const sessionEnd = useSessionEnd(team, backToSetup, () => {
+    clearTimers();
+    setRunning(false);
+  });
 
   function register(isRight: boolean) {
     if (isRight) {
