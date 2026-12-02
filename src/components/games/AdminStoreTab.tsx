@@ -4,6 +4,7 @@ import {
   BarChart3,
   ChevronDown,
   ChevronUp,
+  Clock,
   Coins,
   Eye,
   EyeOff,
@@ -58,6 +59,8 @@ import {
 import {
   computeStoreSalesReport,
   filterAndSortStoreReportItems,
+  filterStorePurchaseOrders,
+  formatStorePurchaseTimestamp,
   type StoreAnalyticsItemKind,
   type StoreAnalyticsSortBy,
 } from "@/lib/store-analytics";
@@ -87,6 +90,7 @@ export function AdminStoreTab({
     "economia" | "avatares" | "auras" | "pacotes" | "vendas"
   >("economia");
   const [includeAdminAndTest, setIncludeAdminAndTest] = useState(false);
+  const [salesViewMode, setSalesViewMode] = useState<"items" | "orders">("items");
   const [salesKindFilter, setSalesKindFilter] = useState<"all" | StoreAnalyticsItemKind>("all");
   const [salesSearch, setSalesSearch] = useState("");
   const [salesSortBy, setSalesSortBy] = useState<StoreAnalyticsSortBy>("quantity");
@@ -171,6 +175,15 @@ export function AdminStoreTab({
         sortBy: salesSortBy,
       }),
     [salesReport.items, salesKindFilter, salesSearch, salesSortBy],
+  );
+
+  const filteredSalesOrders = useMemo(
+    () =>
+      filterStorePurchaseOrders(salesReport.purchases, {
+        kind: salesKindFilter,
+        search: salesSearch,
+      }),
+    [salesReport.purchases, salesKindFilter, salesSearch],
   );
 
   const hasHiddenAdminPurchases = useMemo(() => {
@@ -1103,9 +1116,12 @@ export function AdminStoreTab({
                 <button
                   key={pill.id}
                   type="button"
-                  onClick={() => setSalesKindFilter(pill.id)}
+                  onClick={() => {
+                    setSalesViewMode("items");
+                    setSalesKindFilter(pill.id);
+                  }}
                   className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition-all cursor-pointer ${
-                    salesKindFilter === pill.id
+                    salesViewMode === "items" && salesKindFilter === pill.id
                       ? "bg-primary text-primary-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
@@ -1113,16 +1129,46 @@ export function AdminStoreTab({
                   {pill.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setSalesViewMode("orders")}
+                className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition-all cursor-pointer inline-flex items-center gap-1 ${
+                  salesViewMode === "orders"
+                    ? "bg-amber-500 text-zinc-950 shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Clock className="h-3 w-3" />
+                Ordem de Compra ({salesReport.purchases.length})
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[240px]">
+              {salesViewMode === "orders" && (
+                <select
+                  value={salesKindFilter}
+                  onChange={(e) => setSalesKindFilter(e.target.value as "all" | StoreAnalyticsItemKind)}
+                  aria-label="Filtrar categoria por ordem de compra"
+                  className="h-8 rounded-xl border border-input bg-background px-2.5 text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                >
+                  <option value="all">Todas categorias</option>
+                  <option value="avatar">Avatares</option>
+                  <option value="aura">Auras</option>
+                  <option value="pack">Pacotes</option>
+                </select>
+              )}
+
               <div className="relative flex-1 max-w-xs min-w-[160px]">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   type="text"
                   value={salesSearch}
                   onChange={(e) => setSalesSearch(e.target.value)}
-                  placeholder="Buscar item comprado..."
+                  placeholder={
+                    salesViewMode === "orders"
+                      ? "Buscar item ou comprador..."
+                      : "Buscar item comprado..."
+                  }
                   className="h-8 rounded-xl pl-8 pr-7 text-xs"
                 />
                 {salesSearch && (
@@ -1137,20 +1183,22 @@ export function AdminStoreTab({
                 )}
               </div>
 
-              <select
-                value={salesSortBy}
-                onChange={(e) => setSalesSortBy(e.target.value as StoreAnalyticsSortBy)}
-                aria-label="Ordenar relatório de vendas"
-                className="h-8 rounded-xl border border-input bg-background px-2.5 text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              >
-                <option value="quantity">Mais comprados</option>
-                <option value="coins">Mais moedas</option>
-                <option value="name">Nome A–Z</option>
-              </select>
+              {salesViewMode === "items" && (
+                <select
+                  value={salesSortBy}
+                  onChange={(e) => setSalesSortBy(e.target.value as StoreAnalyticsSortBy)}
+                  aria-label="Ordenar relatório de vendas"
+                  className="h-8 rounded-xl border border-input bg-background px-2.5 text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                >
+                  <option value="quantity">Mais comprados</option>
+                  <option value="coins">Mais moedas</option>
+                  <option value="name">Nome A–Z</option>
+                </select>
+              )}
             </div>
           </div>
 
-          {/* Lista detalhada de itens comprados ou estado vazio */}
+          {/* Lista detalhada (por item ou por ordem de compra) ou estado vazio */}
           {salesReport.items.length === 0 ? (
             <div className="rounded-2xl border border-dashed bg-card/60 p-8 text-center space-y-3">
               <BarChart3 className="h-8 w-8 mx-auto text-muted-foreground/70" />
@@ -1176,6 +1224,125 @@ export function AdminStoreTab({
                 </Button>
               )}
             </div>
+          ) : salesViewMode === "orders" ? (
+            filteredSalesOrders.length === 0 ? (
+              <div className="rounded-2xl border border-dashed bg-card/60 p-6 text-center space-y-2">
+                <div className="font-display text-sm font-black text-foreground">
+                  Nenhuma compra encontrada para o filtro atual
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setSalesKindFilter("all");
+                    setSalesSearch("");
+                  }}
+                  className="rounded-xl text-xs font-bold"
+                >
+                  Limpar filtros
+                </Button>
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-[28rem] overflow-y-auto pr-1">
+                {filteredSalesOrders.map((entry) => {
+                  const avatarDef = entry.kind === "avatar" ? avatarById.get(entry.itemId) : undefined;
+                  const auraDef = entry.kind === "aura" ? auraById.get(entry.itemId) : undefined;
+                  const auraPres = auraDef ? getAuraPresentation(auraDef) : null;
+                  const categoryLabel =
+                    entry.kind === "avatar" ? "Avatar" : entry.kind === "aura" ? "Aura" : "Pacote";
+                  const categoryBadgeClass =
+                    entry.kind === "avatar"
+                      ? "border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-400"
+                      : entry.kind === "aura"
+                        ? "border-violet-500/35 bg-violet-500/10 text-violet-600 dark:text-violet-400"
+                        : "border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-400";
+
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-2xl border bg-card p-3 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        {entry.kind === "avatar" ? (
+                          avatarDef ? (
+                            <PlayerAvatarBadge avatar={avatarDef} size="sm" />
+                          ) : (
+                            <div className="h-10 w-10 shrink-0 rounded-xl border bg-secondary/50 grid place-items-center text-muted-foreground">
+                              <Palette className="h-5 w-5" />
+                            </div>
+                          )
+                        ) : entry.kind === "aura" ? (
+                          <div
+                            className={`h-10 w-10 shrink-0 rounded-xl border-2 bg-background grid place-items-center ${auraPres?.className ?? "border-border"}`}
+                            style={auraPres?.style}
+                          >
+                            <Sparkles className="h-4 w-4 text-violet-500" />
+                          </div>
+                        ) : (
+                          <div className="h-10 w-10 shrink-0 rounded-xl border border-amber-500/35 bg-amber-500/10 grid place-items-center text-amber-500">
+                            <Package className="h-5 w-5" />
+                          </div>
+                        )}
+
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-display text-xs sm:text-sm font-black truncate">
+                              {entry.itemName}
+                            </span>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${categoryBadgeClass}`}
+                            >
+                              {categoryLabel}
+                            </span>
+                            {entry.isRemovedFromCatalog && (
+                              <span className="rounded-full border border-border bg-secondary px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
+                                Removido
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground truncate">
+                            Comprado por <b className="text-foreground">{entry.nick}</b>
+                            {entry.school ? ` • ${entry.school}` : ""}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 sm:gap-4 shrink-0">
+                        <div className="text-right">
+                          <div className="text-[10px] font-bold uppercase text-muted-foreground">
+                            Qtd / Valor
+                          </div>
+                          <div className="font-mono text-xs font-black">
+                            <span className="text-foreground mr-1.5">{entry.quantity}x</span>
+                            <span className="text-amber-600 dark:text-amber-400">
+                              🪙 {entry.hasEstimatedCoins ? "~" : ""}
+                              {entry.coinsSpent.toLocaleString("pt-BR")}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="text-right min-w-[138px]">
+                          <div className="text-[10px] font-bold uppercase text-muted-foreground flex items-center justify-end gap-1">
+                            <Clock className="h-3 w-3" />
+                            Horário (Coari)
+                          </div>
+                          <div
+                            className={`text-[11px] font-bold ${
+                              entry.isLegacyWithoutTimestamp
+                                ? "text-muted-foreground italic"
+                                : "text-foreground"
+                            }`}
+                          >
+                            {formatStorePurchaseTimestamp(entry.purchasedAt)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
           ) : filteredSalesItems.length === 0 ? (
             <div className="rounded-2xl border border-dashed bg-card/60 p-6 text-center space-y-2">
               <div className="font-display text-sm font-black text-foreground">
@@ -1314,28 +1481,45 @@ export function AdminStoreTab({
                           Compradores ({item.buyers.length})
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                          {item.buyers.map((buyer) => (
-                            <div
-                              key={buyer.playerId}
-                              className="flex items-center justify-between gap-2 rounded-lg border bg-background/80 px-2.5 py-1.5 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-bold truncate">{buyer.nick}</div>
-                                {buyer.school && (
-                                  <div className="text-[10px] text-muted-foreground truncate">
-                                    {buyer.school}
+                          {item.buyers.map((buyer) => {
+                            const extraTimestampsTooltip =
+                              buyer.purchaseTimestamps && buyer.purchaseTimestamps.length > 1
+                                ? buyer.purchaseTimestamps
+                                    .map((ts) => formatStorePurchaseTimestamp(ts))
+                                    .join("\n")
+                                : undefined;
+                            return (
+                              <div
+                                key={buyer.playerId}
+                                className="flex items-center justify-between gap-2 rounded-lg border bg-background/80 px-2.5 py-1.5 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold truncate">{buyer.nick}</div>
+                                  {buyer.school && (
+                                    <div className="text-[10px] text-muted-foreground truncate">
+                                      {buyer.school}
+                                    </div>
+                                  )}
+                                  <div
+                                    className="text-[10px] text-muted-foreground flex items-center gap-1 mt-0.5"
+                                    title={extraTimestampsTooltip}
+                                  >
+                                    <Clock className="h-2.5 w-2.5 shrink-0" />
+                                    <span className="truncate">
+                                      {formatStorePurchaseTimestamp(buyer.lastPurchasedAt)}
+                                    </span>
                                   </div>
-                                )}
+                                </div>
+                                <div className="shrink-0 text-right font-mono text-[11px] font-bold">
+                                  <span className="text-foreground mr-2">{buyer.quantity}x</span>
+                                  <span className="text-amber-600 dark:text-amber-400">
+                                    🪙 {buyer.hasEstimatedCoins ? "~" : ""}
+                                    {buyer.coinsSpent.toLocaleString("pt-BR")}
+                                  </span>
+                                </div>
                               </div>
-                              <div className="shrink-0 text-right font-mono text-[11px] font-bold">
-                                <span className="text-foreground mr-2">{buyer.quantity}x</span>
-                                <span className="text-amber-600 dark:text-amber-400">
-                                  🪙 {buyer.hasEstimatedCoins ? "~" : ""}
-                                  {buyer.coinsSpent.toLocaleString("pt-BR")}
-                                </span>
-                              </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     )}

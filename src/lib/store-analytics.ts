@@ -8,6 +8,7 @@ import {
   mergeWithDefaultAvatars,
   type AuraDefinition,
   type AvatarDefinition,
+  type StorePurchaseRecord,
 } from "./cosmetics-catalog.ts";
 import { isAdminOrTestAccount, nickSlug } from "./player-profile.ts";
 
@@ -28,6 +29,7 @@ export interface StoreAnalyticsPlayerSlice {
   purchasedCosmeticIds?: string[];
   purchasedPackCounts?: Record<string, number>;
   storeCoinsSpentByItem?: Record<string, number>;
+  storePurchaseHistory?: StorePurchaseRecord[];
 }
 
 export interface StoreAnalyticsCatalogInput {
@@ -43,6 +45,24 @@ export interface StoreAnalyticsBuyerEntry {
   quantity: number;
   coinsSpent: number;
   hasEstimatedCoins: boolean;
+  lastPurchasedAt?: string | null;
+  purchaseTimestamps?: string[];
+}
+
+export interface StoreAnalyticsPurchaseEntry {
+  id: string;
+  kind: StoreAnalyticsItemKind;
+  itemId: string;
+  itemName: string;
+  playerId: string;
+  nick: string;
+  school?: string;
+  quantity: number;
+  coinsSpent: number;
+  hasEstimatedCoins: boolean;
+  purchasedAt: string | null;
+  isLegacyWithoutTimestamp: boolean;
+  isRemovedFromCatalog: boolean;
 }
 
 export interface StoreAnalyticsItemSummary {
@@ -74,6 +94,7 @@ export interface StoreAnalyticsReport {
   untrackedLegacyCoins: number;
   byKind: Record<StoreAnalyticsItemKind, StoreAnalyticsCategoryTotals>;
   items: StoreAnalyticsItemSummary[];
+  purchases: StoreAnalyticsPurchaseEntry[];
 }
 
 interface ItemAccumulator {
@@ -119,6 +140,19 @@ function resolveTrackedCoins(
   };
 }
 
+function mergeTimestampsDesc(
+  current: readonly string[] | undefined,
+  incoming: readonly string[] | undefined,
+): string[] {
+  const unique = new Set<string>();
+  for (const ts of [...(current ?? []), ...(incoming ?? [])]) {
+    if (typeof ts === "string" && Number.isFinite(Date.parse(ts))) {
+      unique.add(ts);
+    }
+  }
+  return Array.from(unique).sort((a, b) => (Date.parse(b) || 0) - (Date.parse(a) || 0));
+}
+
 function upsertBuyer(
   acc: ItemAccumulator,
   buyer: StoreAnalyticsBuyerEntry,
@@ -131,9 +165,24 @@ function upsertBuyer(
     if (!existing.school && buyer.school) {
       existing.school = buyer.school;
     }
+    const mergedTs = mergeTimestampsDesc(existing.purchaseTimestamps, buyer.purchaseTimestamps);
+    if (mergedTs.length > 0) {
+      existing.purchaseTimestamps = mergedTs;
+      existing.lastPurchasedAt = mergedTs[0];
+    } else if (buyer.lastPurchasedAt && !existing.lastPurchasedAt) {
+      existing.lastPurchasedAt = buyer.lastPurchasedAt;
+    }
     return;
   }
-  acc.buyersByPlayerId.set(buyer.playerId, { ...buyer });
+  const mergedTs = mergeTimestampsDesc(
+    buyer.purchaseTimestamps,
+    buyer.lastPurchasedAt ? [buyer.lastPurchasedAt] : undefined,
+  );
+  acc.buyersByPlayerId.set(buyer.playerId, {
+    ...buyer,
+    lastPurchasedAt: mergedTs[0] ?? buyer.lastPurchasedAt ?? null,
+    purchaseTimestamps: mergedTs,
+  });
 }
 
 export function computeStoreSalesReport(
@@ -153,6 +202,7 @@ export function computeStoreSalesReport(
 
   const itemMap = new Map<string, ItemAccumulator>();
   const uniqueBuyerKeys = new Set<string>();
+  const purchases: StoreAnalyticsPurchaseEntry[] = [];
 
   let analyzedPlayersCount = 0;
   let excludedAdminAndTestCount = 0;
@@ -230,7 +280,13 @@ export function computeStoreSalesReport(
     const nextItems =
       (Array.isArray(p.purchasedCosmeticIds) ? p.purchasedCosmeticIds.length : 0) +
       Object.keys(p.purchasedPackCounts ?? {}).length;
-    if (nextSpent > existingSpent || (nextSpent === existingSpent && nextItems > existingItems)) {
+    const existingHistory = Array.isArray(existing.storePurchaseHistory) ? existing.storePurchaseHistory.length : 0;
+    const nextHistory = Array.isArray(p.storePurchaseHistory) ? p.storePurchaseHistory.length : 0;
+    if (
+      nextSpent > existingSpent ||
+      (nextSpent === existingSpent && nextItems > existingItems) ||
+      (nextSpent === existingSpent && nextItems === existingItems && nextHistory > existingHistory)
+    ) {
       dedupedPlayers.set(canonicalKey, p);
     }
   }
@@ -251,6 +307,94 @@ export function computeStoreSalesReport(
 
     let playerTrackedItemCoins = 0;
     let playerMadePurchase = playerSpent > 0;
+
+    // Agrupa registros de horário do jogador por chave normalizada (`avatar:id`, `aura:id`, `pack:id`)
+    const historyByItemKey = new Map<string, StorePurchaseRecord[]>();
+    if (Array.isArray(p.storePurchaseHistory)) {
+      for (const rec of p.storePurchaseHistory) {
+        if (!rec || typeof rec !== "object") continue;
+        const recKind = rec.kind === "avatar" || rec.kind === "aura" || rec.kind === "pack" ? rec.kind : null;
+        const rawItemId = typeof rec.itemId === "string" ? rec.itemId.trim() : "";
+        const tsMs = rec.purchasedAt ? Date.parse(rec.purchasedAt) : NaN;
+        if (!recKind || !rawItemId || !Number.isFinite(tsMs)) continue;
+        const normItemId = recKind === "pack" ? normalizeCardPackId(rawItemId) : rawItemId;
+        const normKey = `${recKind}:${normItemId}`;
+        const list = historyByItemKey.get(normKey) ?? [];
+        list.push({
+          ...rec,
+          itemId: normItemId,
+          purchasedAt: new Date(tsMs).toISOString(),
+        });
+        historyByItemKey.set(normKey, list);
+      }
+      for (const list of historyByItemKey.values()) {
+        list.sort((a, b) => (Date.parse(b.purchasedAt) || 0) - (Date.parse(a.purchasedAt) || 0));
+      }
+    }
+    const consumedHistoryKeys = new Set<string>();
+
+    function recordOrderBreakdownForItem(args: {
+      acc: ItemAccumulator;
+      normalizedKey: string;
+      totalQty: number;
+      totalCoins: number;
+      hasEstimated: boolean;
+    }): { lastPurchasedAt: string | null; purchaseTimestamps: string[] } {
+      const { acc, normalizedKey, totalQty, totalCoins, hasEstimated } = args;
+      consumedHistoryKeys.add(normalizedKey);
+      const recs = historyByItemKey.get(normalizedKey) ?? [];
+      let coveredQty = 0;
+      let coveredCoins = 0;
+      const timestamps: string[] = [];
+
+      for (const rec of recs) {
+        const q = Math.max(1, Math.floor(Number(rec.quantity) || 1));
+        const c = Math.max(0, Math.floor(Number(rec.coinsSpent) || 0));
+        coveredQty += q;
+        coveredCoins += c;
+        timestamps.push(rec.purchasedAt);
+        purchases.push({
+          id: `${playerKey}:${rec.id}`,
+          kind: acc.kind,
+          itemId: acc.itemId,
+          itemName: acc.isRemovedFromCatalog && rec.itemName ? rec.itemName : acc.name,
+          playerId: playerKey,
+          nick: playerNick,
+          school: p.school ?? undefined,
+          quantity: q,
+          coinsSpent: c,
+          hasEstimatedCoins: false,
+          purchasedAt: rec.purchasedAt,
+          isLegacyWithoutTimestamp: false,
+          isRemovedFromCatalog: acc.isRemovedFromCatalog,
+        });
+      }
+
+      if (totalQty > coveredQty) {
+        const missingQty = totalQty - coveredQty;
+        const missingCoins = Math.max(0, totalCoins - coveredCoins);
+        purchases.push({
+          id: `${playerKey}:legacy:${normalizedKey}`,
+          kind: acc.kind,
+          itemId: acc.itemId,
+          itemName: acc.name,
+          playerId: playerKey,
+          nick: playerNick,
+          school: p.school ?? undefined,
+          quantity: missingQty,
+          coinsSpent: missingCoins,
+          hasEstimatedCoins: hasEstimated || coveredQty > 0,
+          purchasedAt: null,
+          isLegacyWithoutTimestamp: true,
+          isRemovedFromCatalog: acc.isRemovedFromCatalog,
+        });
+      }
+
+      return {
+        lastPurchasedAt: timestamps[0] ?? null,
+        purchaseTimestamps: timestamps,
+      };
+    }
 
     // 1. Cosméticos comprados na loja (avatares e auras)
     const rawCosmetics = Array.isArray(p.purchasedCosmeticIds) ? p.purchasedCosmeticIds : [];
@@ -289,6 +433,14 @@ export function computeStoreSalesReport(
       playerTrackedItemCoins += coins;
       playerMadePurchase = true;
 
+      const timing = recordOrderBreakdownForItem({
+        acc,
+        normalizedKey,
+        totalQty: 1,
+        totalCoins: coins,
+        hasEstimated: estimated,
+      });
+
       upsertBuyer(acc, {
         playerId: playerKey,
         nick: playerNick,
@@ -296,6 +448,8 @@ export function computeStoreSalesReport(
         quantity: 1,
         coinsSpent: coins,
         hasEstimatedCoins: estimated,
+        lastPurchasedAt: timing.lastPurchasedAt,
+        purchaseTimestamps: timing.purchaseTimestamps,
       });
     }
 
@@ -348,6 +502,14 @@ export function computeStoreSalesReport(
         playerTrackedItemCoins += coins;
         playerMadePurchase = true;
 
+        const timing = recordOrderBreakdownForItem({
+          acc,
+          normalizedKey: packKey,
+          totalQty: info.qty,
+          totalCoins: coins,
+          hasEstimated: estimated,
+        });
+
         upsertBuyer(acc, {
           playerId: playerKey,
           nick: playerNick,
@@ -355,8 +517,56 @@ export function computeStoreSalesReport(
           quantity: info.qty,
           coinsSpent: coins,
           hasEstimatedCoins: estimated,
+          lastPurchasedAt: timing.lastPurchasedAt,
+          purchaseTimestamps: timing.purchaseTimestamps,
         });
       }
+    }
+
+    // Fallback: se existir histórico de compras de um item não refletido em purchasedCosmeticIds/purchasedPackCounts
+    for (const [normKey, recs] of historyByItemKey.entries()) {
+      if (consumedHistoryKeys.has(normKey) || recs.length === 0) continue;
+      const firstRec = recs[0];
+      const acc = ensureAccumulator(normKey, firstRec.itemId, firstRec.kind);
+      let recQty = 0;
+      let recCoins = 0;
+      const timestamps: string[] = [];
+      for (const rec of recs) {
+        const q = Math.max(1, Math.floor(Number(rec.quantity) || 1));
+        const c = Math.max(0, Math.floor(Number(rec.coinsSpent) || 0));
+        recQty += q;
+        recCoins += c;
+        timestamps.push(rec.purchasedAt);
+        purchases.push({
+          id: `${playerKey}:${rec.id}`,
+          kind: acc.kind,
+          itemId: acc.itemId,
+          itemName: acc.isRemovedFromCatalog && rec.itemName ? rec.itemName : acc.name,
+          playerId: playerKey,
+          nick: playerNick,
+          school: p.school ?? undefined,
+          quantity: q,
+          coinsSpent: c,
+          hasEstimatedCoins: false,
+          purchasedAt: rec.purchasedAt,
+          isLegacyWithoutTimestamp: false,
+          isRemovedFromCatalog: acc.isRemovedFromCatalog,
+        });
+      }
+      acc.quantitySold += recQty;
+      acc.coinsSpent += recCoins;
+      playerTrackedItemCoins += recCoins;
+      playerMadePurchase = true;
+      upsertBuyer(acc, {
+        playerId: playerKey,
+        nick: playerNick,
+        school: p.school ?? undefined,
+        quantity: recQty,
+        coinsSpent: recCoins,
+        hasEstimatedCoins: false,
+        lastPurchasedAt: timestamps[0] ?? null,
+        purchaseTimestamps: timestamps,
+      });
     }
 
     totalUntrackedLegacyCoins += Math.max(0, playerSpent - playerTrackedItemCoins);
@@ -408,6 +618,15 @@ export function computeStoreSalesReport(
       a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" }),
   );
 
+  purchases.sort((a, b) => {
+    const tA = a.purchasedAt ? Date.parse(a.purchasedAt) || 0 : -1;
+    const tB = b.purchasedAt ? Date.parse(b.purchasedAt) || 0 : -1;
+    if (tB !== tA) return tB - tA;
+    const byNick = a.nick.localeCompare(b.nick, "pt-BR", { sensitivity: "base" });
+    if (byNick !== 0) return byNick;
+    return a.itemName.localeCompare(b.itemName, "pt-BR", { sensitivity: "base" });
+  });
+
   return {
     totalCoinsSpent,
     totalItemsPurchased,
@@ -418,7 +637,44 @@ export function computeStoreSalesReport(
     untrackedLegacyCoins: totalUntrackedLegacyCoins,
     byKind,
     items,
+    purchases,
   };
+}
+
+/**
+ * Formata data/hora de compra no fuso horário oficial de Coari (America/Manaus, UTC-4).
+ */
+export function formatStorePurchaseTimestamp(iso: string | null | undefined): string {
+  if (!iso) return "Anterior ao registro de horário";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "Anterior ao registro de horário";
+  return new Date(ms).toLocaleString("pt-BR", {
+    timeZone: "America/Manaus",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function filterStorePurchaseOrders(
+  purchases: readonly StoreAnalyticsPurchaseEntry[],
+  filter: {
+    kind?: "all" | StoreAnalyticsItemKind;
+    search?: string;
+  } = {},
+): StoreAnalyticsPurchaseEntry[] {
+  const kind = filter.kind ?? "all";
+  const q = normalizeSearchText(filter.search ?? "");
+  return purchases.filter((entry) => {
+    if (kind !== "all" && entry.kind !== kind) return false;
+    if (!q) return true;
+    const hay = normalizeSearchText(
+      `${entry.itemName} ${entry.itemId} ${entry.nick} ${entry.school ?? ""}`,
+    );
+    return hay.includes(q);
+  });
 }
 
 export function filterAndSortStoreReportItems(

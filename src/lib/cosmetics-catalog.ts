@@ -645,6 +645,18 @@ export function extractCustomAurasForStorage(allAuras: AuraDefinition[]): AuraDe
   return result;
 }
 
+export interface StorePurchaseRecord {
+  id: string;
+  kind: "avatar" | "aura" | "pack";
+  itemId: string;
+  itemName?: string;
+  quantity: number;
+  coinsSpent: number;
+  purchasedAt: string; // ISO-8601
+}
+
+export const MAX_STORE_PURCHASE_HISTORY = 80;
+
 export interface CosmeticProfileSlice {
   coins?: number;
   lifetimeCoins?: number;
@@ -652,6 +664,7 @@ export interface CosmeticProfileSlice {
   purchasedCosmeticIds?: string[];
   purchasedPackCounts?: Record<string, number>;
   storeCoinsSpentByItem?: Record<string, number>;
+  storePurchaseHistory?: StorePurchaseRecord[];
   unlockedAvatars?: string[];
   equippedAvatar?: { id: string; secondaryId?: string; color?: string };
   level5InitialAvatarGrantedId?: string;
@@ -661,6 +674,59 @@ export interface CosmeticProfileSlice {
   unlockedAuras?: string[];
   equippedAuraId?: string;
   unopenedPacks?: Record<string, number>;
+}
+
+/**
+ * Mescla históricos individuais de compras na loja deduplicando por ID,
+ * ordenando do mais recente para o mais antigo e respeitando limite máximo.
+ */
+export function mergeStorePurchaseHistory(
+  base?: readonly StorePurchaseRecord[] | null,
+  incoming?: readonly StorePurchaseRecord[] | null,
+  maxEntries = MAX_STORE_PURCHASE_HISTORY,
+): StorePurchaseRecord[] {
+  const byId = new Map<string, StorePurchaseRecord>();
+  const sources = [base, incoming];
+  for (const list of sources) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      if (!raw || typeof raw !== "object") continue;
+      const id = typeof raw.id === "string" ? raw.id.trim() : "";
+      const itemId = typeof raw.itemId === "string" ? raw.itemId.trim() : "";
+      const kind = raw.kind === "avatar" || raw.kind === "aura" || raw.kind === "pack" ? raw.kind : null;
+      const purchasedAt = typeof raw.purchasedAt === "string" ? raw.purchasedAt.trim() : "";
+      const ts = purchasedAt ? Date.parse(purchasedAt) : NaN;
+      if (!id || !itemId || !kind || !Number.isFinite(ts)) continue;
+      const qtyRaw = Number(raw.quantity);
+      const coinsRaw = Number(raw.coinsSpent);
+      const quantity = Number.isFinite(qtyRaw) && qtyRaw >= 1 ? Math.floor(qtyRaw) : 1;
+      const coinsSpent = Number.isFinite(coinsRaw) && coinsRaw >= 0 ? Math.floor(coinsRaw) : 0;
+      const cleanName = typeof raw.itemName === "string" && raw.itemName.trim() ? raw.itemName.trim() : undefined;
+      const normalized: StorePurchaseRecord = {
+        id,
+        kind,
+        itemId,
+        ...(cleanName ? { itemName: cleanName } : {}),
+        quantity,
+        coinsSpent,
+        purchasedAt: new Date(ts).toISOString(),
+      };
+      byId.set(id, normalized);
+    }
+  }
+  const merged = Array.from(byId.values()).sort((a, b) => {
+    const tA = Date.parse(a.purchasedAt) || 0;
+    const tB = Date.parse(b.purchasedAt) || 0;
+    if (tB !== tA) return tB - tA;
+    return b.id.localeCompare(a.id);
+  });
+  const limit = Math.max(1, Math.floor(maxEntries));
+  return merged.length > limit ? merged.slice(0, limit) : merged;
+}
+
+function buildStorePurchaseRecordId(tsMs: number): string {
+  const rand = Math.random().toString(36).slice(2, 7);
+  return `sp_${Math.max(0, Math.floor(tsMs)).toString(36)}_${rand}`;
 }
 
 /**
@@ -867,6 +933,7 @@ export function purchaseStoreCosmetic<T extends CosmeticProfileSlice>(
   profile: T,
   kind: CosmeticKind,
   item: { id: string; name: string; priceCoins: number; enabled?: boolean },
+  purchasedAtIso?: string,
 ): { ok: boolean; error?: string; profile: T; pricePaid: number } {
   if (item.enabled === false) {
     return { ok: false, error: "Este item não está disponível na loja no momento.", profile, pricePaid: 0 };
@@ -910,6 +977,23 @@ export function purchaseStoreCosmetic<T extends CosmeticProfileSlice>(
     Number.isFinite(Number(profile.lifetimeCoins)) ? Math.max(0, Math.floor(Number(profile.lifetimeCoins))) : 0,
     currentCoins + prevSpent,
   );
+  const parsedAt = purchasedAtIso ? Date.parse(purchasedAtIso) : NaN;
+  const effectiveMs = Number.isFinite(parsedAt) ? parsedAt : Date.now();
+  const effectiveIso = new Date(effectiveMs).toISOString();
+  const nextHistory = mergeStorePurchaseHistory(
+    [
+      {
+        id: buildStorePurchaseRecordId(effectiveMs),
+        kind,
+        itemId: item.id,
+        itemName: item.name,
+        quantity: 1,
+        coinsSpent: price,
+        purchasedAt: effectiveIso,
+      },
+    ],
+    profile.storePurchaseHistory,
+  );
   return {
     ok: true,
     pricePaid: price,
@@ -920,6 +1004,7 @@ export function purchaseStoreCosmetic<T extends CosmeticProfileSlice>(
       coinsSpentTotal: prevSpent + price,
       purchasedCosmeticIds: nextPurchased,
       storeCoinsSpentByItem: prevSpentByItem,
+      storePurchaseHistory: nextHistory,
     },
   };
 }
@@ -928,6 +1013,7 @@ export function purchaseStoreCardPack<T extends CosmeticProfileSlice>(
   profile: T,
   pack: CardPackDefinition,
   quantity = 1,
+  purchasedAtIso?: string,
 ): { ok: boolean; error?: string; profile: T; totalCost: number } {
   if (!Number.isFinite(quantity) || !Number.isInteger(quantity) || quantity < 1) {
     return { ok: false, error: "Quantidade inválida para compra de pacote.", profile, totalCost: 0 };
@@ -971,6 +1057,23 @@ export function purchaseStoreCardPack<T extends CosmeticProfileSlice>(
     Number.isFinite(Number(profile.lifetimeCoins)) ? Math.max(0, Math.floor(Number(profile.lifetimeCoins))) : 0,
     currentCoins + prevSpent,
   );
+  const parsedAt = purchasedAtIso ? Date.parse(purchasedAtIso) : NaN;
+  const effectiveMs = Number.isFinite(parsedAt) ? parsedAt : Date.now();
+  const effectiveIso = new Date(effectiveMs).toISOString();
+  const nextHistory = mergeStorePurchaseHistory(
+    [
+      {
+        id: buildStorePurchaseRecordId(effectiveMs),
+        kind: "pack",
+        itemId: pack.id,
+        itemName: pack.name,
+        quantity: safeQty,
+        coinsSpent: totalCost,
+        purchasedAt: effectiveIso,
+      },
+    ],
+    profile.storePurchaseHistory,
+  );
   return {
     ok: true,
     totalCost,
@@ -982,6 +1085,7 @@ export function purchaseStoreCardPack<T extends CosmeticProfileSlice>(
       unopenedPacks: nextPacks,
       purchasedPackCounts: nextPackCounts,
       storeCoinsSpentByItem: nextSpentByItem,
+      storePurchaseHistory: nextHistory,
     },
   };
 }

@@ -16,11 +16,32 @@ import {
   Layers,
   ShieldCheck,
   ExternalLink,
+  QrCode,
+  Download,
+  FileArchive,
+  FileText,
+  Printer,
+  Eye,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { PromoCodeRedeemDialog } from "./PromoCodeRedeemDialog";
+import {
+  buildPromoBatchZipBlob,
+  formatPromoCodesListText,
+  groupPromoCodesByBatch,
+  renderPromoCardDataUrl,
+  sanitizeBatchFilename,
+  type PromoCardContentMode,
+  type PromoQrPayloadMode,
+} from "@/lib/promo-code-export";
 import { mergeWithDefaultCardPacks } from "@/lib/cards-catalog";
 import { mergeWithDefaultChests } from "@/lib/chests-catalog";
 import { usePlayerAuth } from "@/lib/player-auth";
@@ -55,7 +76,9 @@ export function AdminPromoCodesTab() {
     return [...PROMO_CHEST_PRESETS];
   }, [auth.adminConfig.chestsCatalog]);
   const [codes, setCodes] = useState<PromoCodeItem[]>(() => loadLocalPromoCodes());
-  const [filterStatus, setFilterStatus] = useState<"ALL" | "active" | "claimed">("ALL");
+  const [filterStatus, setFilterStatus] = useState<"ALL" | "active" | "claimed" | "batch">("ALL");
+  const [selectedBatchKey, setSelectedBatchKey] = useState<string>("");
+  const [batchStatusSubFilter, setBatchStatusSubFilter] = useState<"ALL" | "active" | "claimed">("ALL");
   const [searchFilter, setSearchFilter] = useState("");
   const [visibleLimit, setVisibleLimit] = useState<number>(100);
   const [syncing, setSyncing] = useState(false);
@@ -65,6 +88,17 @@ export function AdminPromoCodesTab() {
   const deletingIdRef = useRef<string | null>(null);
   const [copiedBatch, setCopiedBatch] = useState(false);
   const [testRedeemOpen, setTestRedeemOpen] = useState(false);
+
+  // Estados do modal de exportação em Lote / QR Codes / ZIP
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportBatchKey, setExportBatchKey] = useState<string>("");
+  const [exportScope, setExportScope] = useState<"active" | "all">("active");
+  const [exportContentMode, setExportContentMode] = useState<PromoCardContentMode>("both");
+  const [exportQrMode, setExportQrMode] = useState<PromoQrPayloadMode>("url");
+  const [exportPreviewUrl, setExportPreviewUrl] = useState<string | null>(null);
+  const [exportingZip, setExportingZip] = useState(false);
+  const [printingCards, setPrintingCards] = useState(false);
+  const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
 
   // Form states for batch generation
   const [batchName, setBatchName] = useState("Gincana de Lógica 2026");
@@ -212,12 +246,38 @@ export function AdminPromoCodesTab() {
     );
   }
 
+  const batches = useMemo(() => groupPromoCodesByBatch(codes), [codes]);
+
+  useEffect(() => {
+    if (batches.length === 0) {
+      setSelectedBatchKey("");
+      return;
+    }
+    if (!batches.some((b) => b.batchKey === selectedBatchKey)) {
+      setSelectedBatchKey(batches[0].batchKey);
+    }
+  }, [batches, selectedBatchKey]);
+
+  const activeBatchSummary = useMemo(
+    () => batches.find((b) => b.batchKey === selectedBatchKey) ?? batches[0] ?? null,
+    [batches, selectedBatchKey],
+  );
+
   // Filtra os códigos visíveis para o ADM (exclui soft-deleted hiddenForAdmin)
   const visibleCodes = useMemo(() => {
     return codes.filter((c) => {
       if (c.hiddenForAdmin) return false;
       if (filterStatus === "active" && c.status !== "active") return false;
       if (filterStatus === "claimed" && c.status !== "claimed") return false;
+      if (filterStatus === "batch") {
+        if (!activeBatchSummary) return false;
+        const itemBatchKey = c.batchId
+          ? `id:${c.batchId}`
+          : `name:${String(c.batchName || "Lote sem nome").trim().toLowerCase()}`;
+        if (itemBatchKey !== activeBatchSummary.batchKey) return false;
+        if (batchStatusSubFilter === "active" && c.status !== "active") return false;
+        if (batchStatusSubFilter === "claimed" && c.status !== "claimed") return false;
+      }
       if (searchFilter.trim()) {
         const s = searchFilter.toLowerCase().trim();
         const mCode = c.code.toLowerCase().includes(s);
@@ -227,11 +287,173 @@ export function AdminPromoCodesTab() {
       }
       return true;
     });
-  }, [codes, filterStatus, searchFilter]);
+  }, [codes, filterStatus, activeBatchSummary, batchStatusSubFilter, searchFilter]);
 
   useEffect(() => {
     setVisibleLimit(100);
-  }, [filterStatus, searchFilter]);
+  }, [filterStatus, selectedBatchKey, batchStatusSubFilter, searchFilter]);
+
+  const exportTargetBatch = useMemo(() => {
+    if (exportBatchKey && exportBatchKey !== "__VISIBLE__") {
+      return batches.find((b) => b.batchKey === exportBatchKey) ?? null;
+    }
+    return null;
+  }, [batches, exportBatchKey]);
+
+  const exportCandidateCodes = useMemo(() => {
+    const baseList =
+      exportBatchKey === "__VISIBLE__"
+        ? visibleCodes
+        : exportTargetBatch?.codes ?? visibleCodes;
+    return exportScope === "active"
+      ? baseList.filter((c) => c.status === "active")
+      : baseList;
+  }, [exportBatchKey, exportTargetBatch, visibleCodes, exportScope]);
+
+  const exportPreviewItem = exportCandidateCodes[0] ?? null;
+
+  useEffect(() => {
+    if (!exportModalOpen || !exportPreviewItem) {
+      setExportPreviewUrl(null);
+      return;
+    }
+    let cancelled = false;
+    void renderPromoCardDataUrl(exportPreviewItem, {
+      contentMode: exportContentMode,
+      qrMode: exportQrMode,
+    })
+      .then((url) => {
+        if (!cancelled) setExportPreviewUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setExportPreviewUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [exportModalOpen, exportPreviewItem, exportContentMode, exportQrMode]);
+
+  function openExportModal(preferredBatchKey?: string) {
+    if (preferredBatchKey) {
+      setExportBatchKey(preferredBatchKey);
+    } else if (filterStatus === "batch" && activeBatchSummary) {
+      setExportBatchKey(activeBatchSummary.batchKey);
+    } else if (batches.length > 0) {
+      setExportBatchKey(batches[0].batchKey);
+    } else {
+      setExportBatchKey("__VISIBLE__");
+    }
+    setExportProgress(null);
+    setExportModalOpen(true);
+  }
+
+  function triggerBlobDownload(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function resolveExportBaseFilename(): string {
+    const label = exportTargetBatch?.batchName ?? "codigos-filtrados";
+    return `${sanitizeBatchFilename(label)}-${exportCandidateCodes.length}-codigos`;
+  }
+
+  async function handleDownloadZipImages() {
+    if (exportCandidateCodes.length === 0 || exportingZip) return;
+    setExportingZip(true);
+    setExportProgress({ done: 0, total: exportCandidateCodes.length });
+    try {
+      const zipBlob = await buildPromoBatchZipBlob(
+        exportCandidateCodes,
+        {
+          contentMode: exportContentMode,
+          qrMode: exportQrMode,
+        },
+        (done, total) => setExportProgress({ done, total }),
+      );
+      triggerBlobDownload(zipBlob, `${resolveExportBaseFilename()}.zip`);
+      flash(`📦 Arquivo ZIP com ${exportCandidateCodes.length} imagem(ns) PNG baixado!`);
+    } catch (err) {
+      flash(
+        `⚠️ Erro ao gerar arquivo ZIP: ${err instanceof Error ? err.message : "falha inesperada"}`,
+      );
+    } finally {
+      setExportingZip(false);
+      setExportProgress(null);
+    }
+  }
+
+  function handleDownloadListFile(format: "txt" | "csv") {
+    if (exportCandidateCodes.length === 0) return;
+    const text = formatPromoCodesListText(exportCandidateCodes, format);
+    const mime = format === "csv" ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8";
+    triggerBlobDownload(new Blob([text], { type: mime }), `${resolveExportBaseFilename()}.${format}`);
+    flash(`📄 Lista em ${format.toUpperCase()} (${exportCandidateCodes.length} códigos) baixada!`);
+  }
+
+  async function handlePrintBatchCards() {
+    if (exportCandidateCodes.length === 0 || printingCards) return;
+    const printWin = window.open("", "_blank", "width=960,height=720");
+    if (!printWin) {
+      flash("⚠️ O navegador bloqueou a janela de impressão. Libere pop-ups para imprimir.");
+      return;
+    }
+    setPrintingCards(true);
+    setExportProgress({ done: 0, total: exportCandidateCodes.length });
+    try {
+      const dataUrls: string[] = [];
+      for (let i = 0; i < exportCandidateCodes.length; i++) {
+        const url = await renderPromoCardDataUrl(exportCandidateCodes[i], {
+          contentMode: exportContentMode,
+          qrMode: exportQrMode,
+        });
+        dataUrls.push(url);
+        setExportProgress({ done: i + 1, total: exportCandidateCodes.length });
+      }
+      const title = exportTargetBatch?.batchName ?? "Códigos Promocionais SEMED";
+      const safeTitle = title.replace(/[<>&"']/g, "");
+      const imgTags = dataUrls
+        .map(
+          (src, i) =>
+            `<div class="card"><img src="${src}" alt="Código ${i + 1}" /></div>`,
+        )
+        .join("");
+      printWin.document.open();
+      printWin.document.write(`<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>${safeTitle}</title>
+  <style>
+    @page { size: A4; margin: 10mm; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; }
+    .header { text-align: center; margin-bottom: 10px; font-size: 13px; color: #334155; }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .card { break-inside: avoid; page-break-inside: avoid; text-align: center; }
+    .card img { width: 100%; height: auto; border-radius: 10px; }
+    @media print { .no-print { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="header no-print"><b>${safeTitle}</b> • ${dataUrls.length} cartão(ões)</div>
+  <div class="grid">${imgTags}</div>
+  <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
+</body>
+</html>`);
+      printWin.document.close();
+    } catch {
+      printWin.close();
+      flash("⚠️ Não foi possível preparar os cartões para impressão.");
+    } finally {
+      setPrintingCards(false);
+      setExportProgress(null);
+    }
+  }
 
   async function handleCopyAllActive() {
     const actives = visibleCodes.filter((c) => c.status === "active").map((c) => c.code);
@@ -525,11 +747,11 @@ export function AdminPromoCodesTab() {
       {/* BLOCO 2: LISTAGEM E RASTREAMENTO */}
       <div className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-1 bg-background border p-1 rounded-xl">
+          <div className="flex flex-wrap items-center gap-1 bg-background border p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setFilterStatus("ALL")}
-              className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-all ${
+              className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-all cursor-pointer ${
                 filterStatus === "ALL" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -538,7 +760,7 @@ export function AdminPromoCodesTab() {
             <button
               type="button"
               onClick={() => setFilterStatus("active")}
-              className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-all ${
+              className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-all cursor-pointer ${
                 filterStatus === "active" ? "bg-emerald-600 text-white" : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -547,22 +769,32 @@ export function AdminPromoCodesTab() {
             <button
               type="button"
               onClick={() => setFilterStatus("claimed")}
-              className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-all ${
+              className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-all cursor-pointer ${
                 filterStatus === "claimed" ? "bg-purple-600 text-white" : "text-muted-foreground hover:text-foreground"
               }`}
             >
               Resgatados ({codes.filter((c) => !c.hiddenForAdmin && c.status === "claimed").length})
             </button>
+            <button
+              type="button"
+              onClick={() => setFilterStatus("batch")}
+              className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
+                filterStatus === "batch" ? "bg-fuchsia-600 text-white" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Layers className="h-3 w-3" />
+              Por Lote ({batches.length})
+            </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
               <Search className="h-3.5 w-3.5 absolute left-2.5 top-2.5 text-muted-foreground" />
               <Input
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
                 placeholder="Buscar código ou aluno..."
-                className="h-8 pl-8 text-xs rounded-xl w-48"
+                className="h-8 pl-8 text-xs rounded-xl w-44 sm:w-48"
               />
             </div>
             <Button
@@ -570,14 +802,110 @@ export function AdminPromoCodesTab() {
               variant="outline"
               size="sm"
               onClick={handleCopyAllActive}
-              className="rounded-xl text-xs font-bold gap-1.5 h-8"
+              className="rounded-xl text-xs font-bold gap-1.5 h-8 cursor-pointer"
               title="Copiar todos os códigos ativos visíveis"
             >
               {copiedBatch ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
               Copiar Ativos
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={visibleCodes.length === 0 && batches.length === 0}
+              onClick={() => openExportModal()}
+              className="rounded-xl text-xs font-bold gap-1.5 h-8 bg-fuchsia-600 hover:bg-fuchsia-700 text-white cursor-pointer"
+              title="Baixar lista ou gerar imagens PNG / QR Codes em arquivo ZIP"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              QR Codes / Exportar
+            </Button>
           </div>
         </div>
+
+        {/* SELETOR E RESUMO DE LOTE QUANDO NA PÍLULA "POR LOTE" */}
+        {filterStatus === "batch" && (
+          <div className="rounded-2xl border border-fuchsia-500/30 bg-fuchsia-500/5 p-3.5 space-y-3">
+            {batches.length === 0 ? (
+              <div className="text-xs text-muted-foreground text-center py-2">
+                Nenhum lote criado até o momento. Gere um lote acima para gerenciar e exportar os QR Codes.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div className="flex-1 space-y-1 min-w-[220px]">
+                    <Label className="text-[11px] font-extrabold uppercase tracking-wide text-fuchsia-700 dark:text-fuchsia-300">
+                      Selecionar Lote Criado
+                    </Label>
+                    <select
+                      value={activeBatchSummary?.batchKey ?? ""}
+                      onChange={(e) => setSelectedBatchKey(e.target.value)}
+                      className="w-full h-9 rounded-xl border bg-background px-3 text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    >
+                      {batches.map((b) => (
+                        <option key={b.batchKey} value={b.batchKey}>
+                          {b.batchName} ({b.activeCount} ativos / {b.totalCount} total) —{" "}
+                          {new Date(b.createdAt).toLocaleDateString("pt-BR")}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 lg:pt-5">
+                    {(
+                      [
+                        { id: "ALL", label: `Todos (${activeBatchSummary?.totalCount ?? 0})` },
+                        { id: "active", label: `Ativos (${activeBatchSummary?.activeCount ?? 0})` },
+                        { id: "claimed", label: `Resgatados (${activeBatchSummary?.claimedCount ?? 0})` },
+                      ] as const
+                    ).map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => setBatchStatusSubFilter(sub.id)}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
+                          batchStatusSubFilter === sub.id
+                            ? "border-fuchsia-500 bg-fuchsia-600 text-white"
+                            : "bg-background text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {sub.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {activeBatchSummary && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-background/80 px-3 py-2 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-foreground">
+                        {activeBatchSummary.batchName}{" "}
+                        <span className="text-[11px] font-normal text-muted-foreground">
+                          • Criado em {new Date(activeBatchSummary.createdAt).toLocaleString("pt-BR")}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Recompensa: <b className="text-foreground">{activeBatchSummary.rewardSummary}</b> •{" "}
+                        {activeBatchSummary.allowMultiplePerStudent
+                          ? "Múltiplos resgates por aluno"
+                          : "1 código por aluno"}
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => openExportModal(activeBatchSummary.batchKey)}
+                      className="rounded-xl text-xs font-extrabold gap-1.5 bg-fuchsia-600 hover:bg-fuchsia-700 text-white cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Exportar Lote (ZIP / QR Code / Lista)
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
         {visibleCodes.length === 0 ? (
           <div className="rounded-2xl border bg-card/40 p-8 text-center text-xs text-muted-foreground">
@@ -694,6 +1022,221 @@ export function AdminPromoCodesTab() {
           </div>
         )}
       </div>
+
+      {/* MODAL DE EXPORTAÇÃO DE LOTE (QR CODES / IMAGENS ZIP / LISTA / IMPRESSÃO) */}
+      <Dialog open={exportModalOpen} onOpenChange={setExportModalOpen}>
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto rounded-3xl">
+          <DialogHeader>
+            <DialogTitle className="font-display text-lg font-black flex items-center gap-2">
+              <QrCode className="h-5 w-5 text-fuchsia-500" />
+              Exportar Códigos Promocionais & QR Codes
+            </DialogTitle>
+          </DialogHeader>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-1">
+            {/* Coluna de Opções */}
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">Lote ou Seleção</Label>
+                <select
+                  value={exportBatchKey}
+                  onChange={(e) => setExportBatchKey(e.target.value)}
+                  className="w-full h-9 rounded-xl border bg-background px-3 text-xs font-bold text-foreground"
+                >
+                  {batches.map((b) => (
+                    <option key={b.batchKey} value={b.batchKey}>
+                      {b.batchName} ({b.activeCount} ativos / {b.totalCount} total)
+                    </option>
+                  ))}
+                  <option value="__VISIBLE__">
+                    Lista filtrada atual ({visibleCodes.length} código(s))
+                  </option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">Quais códigos incluir</Label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExportScope("active")}
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold transition-all cursor-pointer ${
+                      exportScope === "active"
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : "bg-background text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Somente Ativos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportScope("all")}
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold transition-all cursor-pointer ${
+                      exportScope === "all"
+                        ? "border-primary bg-primary/15 text-primary"
+                        : "bg-background text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Todos do Lote
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">Visual de cada imagem / cartão</Label>
+                <div className="space-y-1.5">
+                  {(
+                    [
+                      {
+                        id: "both",
+                        title: "Código Visível + QR Code (Ambos)",
+                        desc: "Mostra o QR Code para câmera e também o código digitável.",
+                      },
+                      {
+                        id: "qr_only",
+                        title: "Somente QR Code",
+                        desc: "Cartão apenas com QR Code para escanear (código oculto visualmente).",
+                      },
+                      {
+                        id: "code_only",
+                        title: "Somente Código Visível",
+                        desc: "Cartão compacto apenas com o código impresso em destaque.",
+                      },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setExportContentMode(opt.id)}
+                      className={`w-full text-left rounded-xl border p-2.5 transition-all cursor-pointer ${
+                        exportContentMode === opt.id
+                          ? "border-fuchsia-500 bg-fuchsia-500/10"
+                          : "bg-background hover:bg-muted/40"
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold text-foreground">{opt.title}</div>
+                      <div className="text-[11px] text-muted-foreground">{opt.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {exportContentMode !== "code_only" && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-bold">Conteúdo do QR Code</Label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExportQrMode("url")}
+                      className={`rounded-xl border px-2.5 py-2 text-[11px] font-bold transition-all cursor-pointer ${
+                        exportQrMode === "url"
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "bg-background text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Link direto (?code=...)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExportQrMode("code")}
+                      className={`rounded-xl border px-2.5 py-2 text-[11px] font-bold transition-all cursor-pointer ${
+                        exportQrMode === "code"
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "bg-background text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Somente texto do código
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-xl border bg-muted/40 px-3 py-2 text-xs font-semibold text-foreground">
+                Total selecionado para gerar: <b>{exportCandidateCodes.length}</b> código(s)
+              </div>
+            </div>
+
+            {/* Coluna de Prévia & Botões de Download */}
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold flex items-center gap-1.5">
+                  <Eye className="h-3.5 w-3.5 text-muted-foreground" />
+                  Prévia do 1º Cartão
+                </Label>
+                <div className="rounded-2xl border bg-muted/30 p-3 flex items-center justify-center min-h-[260px]">
+                  {exportPreviewItem && exportPreviewUrl ? (
+                    <img
+                      src={exportPreviewUrl}
+                      alt={`Prévia do código ${exportPreviewItem.code}`}
+                      className="max-h-[290px] w-auto rounded-xl shadow-sm border"
+                    />
+                  ) : (
+                    <span className="text-xs text-muted-foreground text-center">
+                      Nenhum código disponível neste filtro para pré-visualizar.
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {exportProgress && (
+                <div className="rounded-xl border border-fuchsia-500/30 bg-fuchsia-500/10 px-3 py-2 text-xs font-bold text-fuchsia-700 dark:text-fuchsia-300">
+                  Gerando cartões: {exportProgress.done} / {exportProgress.total}...
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <Button
+                  type="button"
+                  disabled={exportCandidateCodes.length === 0 || exportingZip || printingCards}
+                  onClick={() => void handleDownloadZipImages()}
+                  className="w-full rounded-xl h-10 text-xs font-display font-extrabold gap-2 bg-fuchsia-600 hover:bg-fuchsia-700 text-white cursor-pointer"
+                >
+                  <FileArchive className="h-4 w-4" />
+                  {exportingZip
+                    ? "Gerando arquivo ZIP..."
+                    : `Baixar Todas as Imagens (.ZIP — ${exportCandidateCodes.length} PNGs)`}
+                </Button>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={exportCandidateCodes.length === 0 || exportingZip || printingCards}
+                    onClick={() => handleDownloadListFile("txt")}
+                    className="rounded-xl text-xs font-bold gap-1 cursor-pointer"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    Lista .TXT
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={exportCandidateCodes.length === 0 || exportingZip || printingCards}
+                    onClick={() => handleDownloadListFile("csv")}
+                    className="rounded-xl text-xs font-bold gap-1 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Planilha .CSV
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={exportCandidateCodes.length === 0 || exportingZip || printingCards}
+                    onClick={() => void handlePrintBatchCards()}
+                    className="rounded-xl text-xs font-bold gap-1 cursor-pointer"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Imprimir A4
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* MODAL DE RESGATE DIRETO PARA TESTE DO ADMINISTRADOR */}
       <PromoCodeRedeemDialog

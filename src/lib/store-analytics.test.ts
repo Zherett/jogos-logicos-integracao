@@ -1,10 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_CARD_PACKS } from "./cards-catalog.ts";
-import { DEFAULT_AURAS, DEFAULT_AVATARS } from "./cosmetics-catalog.ts";
+import { DEFAULT_AURAS, DEFAULT_AVATARS, purchaseStoreCardPack, purchaseStoreCosmetic } from "./cosmetics-catalog.ts";
 import {
   computeStoreSalesReport,
   filterAndSortStoreReportItems,
+  filterStorePurchaseOrders,
+  formatStorePurchaseTimestamp,
   type StoreAnalyticsPlayerSlice,
 } from "./store-analytics.ts";
 
@@ -276,5 +278,90 @@ describe("Relatório de Vendas da Loja (store-analytics)", () => {
     assert.equal(report.totalCoinsSpent, 230); // 150 + 80
     assert.equal(report.untrackedLegacyCoins, 80, "Apenas as 80 moedas não rastreadas de Maria contam como legadas");
     assert.ok(report.items.some((i) => i.key === "pack:pack_mestre" && i.quantitySold === 1));
+  });
+
+  it("registra horário oficial das compras na loja e lista em Ordem de Compra + compras legadas", () => {
+    const avatarBot = DEFAULT_AVATARS.find((a) => a.id === "avatar_bot")!;
+    const auraAzul = DEFAULT_AURAS.find((a) => a.id === "aura_azul_pulse")!;
+    const packBasico = { ...DEFAULT_CARD_PACKS[0], priceCoins: 50, enabled: true, showInStore: true };
+
+    let student1: StoreAnalyticsPlayerSlice & {
+      coins: number;
+      lifetimeCoins: number;
+      unlockedAvatars: string[];
+      unlockedAuras: string[];
+      unopenedPacks: Record<string, number>;
+    } = {
+      id: "st_1",
+      nick: "Clara",
+      school: "Raimundo Bezerra",
+      coins: 1000,
+      lifetimeCoins: 1000,
+      coinsSpentTotal: 0,
+      unlockedAvatars: [],
+      unlockedAuras: [],
+      unopenedPacks: {},
+      purchasedCosmeticIds: [],
+      purchasedPackCounts: {},
+      storeCoinsSpentByItem: {},
+    };
+
+    const p1 = purchaseStoreCosmetic(
+      student1,
+      "avatar",
+      { ...avatarBot, priceCoins: 120 },
+      "2026-12-01T14:15:00.000Z",
+    );
+    assert.equal(p1.ok, true);
+    student1 = p1.profile;
+
+    const p2 = purchaseStoreCardPack(student1, packBasico, 2, "2026-12-01T18:45:00.000Z");
+    assert.equal(p2.ok, true);
+    student1 = p2.profile;
+
+    // Aluno legado com compra sem storePurchaseHistory
+    const legacyStudent: StoreAnalyticsPlayerSlice = {
+      id: "st_legacy",
+      nick: "Davi",
+      school: "Agenor Smith",
+      coinsSpentTotal: 80,
+      purchasedCosmeticIds: [`aura:${auraAzul.id}`],
+      storeCoinsSpentByItem: { [`aura:${auraAzul.id}`]: 80 },
+    };
+
+    const report = computeStoreSalesReport([student1, legacyStudent], { cardPacks: [packBasico] });
+
+    assert.equal(report.purchases.length, 3);
+    // Mais recente primeiro: pacote às 18:45 UTC (14:45 Coari) -> avatar às 14:15 UTC (10:15 Coari) -> legado sem horário
+    assert.equal(report.purchases[0].nick, "Clara");
+    assert.equal(report.purchases[0].kind, "pack");
+    assert.equal(report.purchases[0].quantity, 2);
+    assert.equal(report.purchases[0].coinsSpent, 100);
+    assert.equal(report.purchases[0].purchasedAt, "2026-12-01T18:45:00.000Z");
+    assert.equal(report.purchases[0].isLegacyWithoutTimestamp, false);
+
+    assert.equal(report.purchases[1].nick, "Clara");
+    assert.equal(report.purchases[1].kind, "avatar");
+    assert.equal(report.purchases[1].purchasedAt, "2026-12-01T14:15:00.000Z");
+
+    assert.equal(report.purchases[2].nick, "Davi");
+    assert.equal(report.purchases[2].isLegacyWithoutTimestamp, true);
+    assert.equal(report.purchases[2].purchasedAt, null);
+
+    // Visão agrupada Todos também preserva lastPurchasedAt em buyers
+    const packItem = report.items.find((i) => i.key === `pack:${packBasico.id}`);
+    assert.equal(packItem?.buyers[0].lastPurchasedAt, "2026-12-01T18:45:00.000Z");
+
+    // Formatação em Coari UTC-4 independe do fuso local
+    assert.equal(formatStorePurchaseTimestamp("2026-12-01T18:45:00.000Z"), "01/12/2026, 14:45");
+    assert.equal(formatStorePurchaseTimestamp(null), "Anterior ao registro de horário");
+
+    // Filtro por Ordem de Compra aceita busca por comprador e categoria
+    const onlyClaraPacks = filterStorePurchaseOrders(report.purchases, {
+      kind: "pack",
+      search: "clara",
+    });
+    assert.equal(onlyClaraPacks.length, 1);
+    assert.equal(onlyClaraPacks[0].itemId, packBasico.id);
   });
 });

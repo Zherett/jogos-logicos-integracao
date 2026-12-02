@@ -20,7 +20,12 @@ import {
   type ResetHistoryEntry,
 } from "./game-codes.ts";
 import { computeNextMonthlyTournamentDates, computeSeasonDates, extendSeasonDate } from "./season-cycle.ts";
-import { ensureLevel5InitialLetterUnlock, mergeMonotonicCountRecords } from "./cosmetics-catalog.ts";
+import {
+  ensureLevel5InitialLetterUnlock,
+  mergeMonotonicCountRecords,
+  mergeStorePurchaseHistory,
+  type StorePurchaseRecord,
+} from "./cosmetics-catalog.ts";
 import {
   deserializeCardsCatalogChunks,
   MAX_CARDS_CHUNKS,
@@ -462,6 +467,7 @@ export interface PlayerProfile {
   purchasedCosmeticIds?: string[];
   purchasedPackCounts?: Record<string, number>;
   storeCoinsSpentByItem?: Record<string, number>;
+  storePurchaseHistory?: StorePurchaseRecord[];
   chestsOpenedTotal?: number;
   packsOpenedTotal?: number;
   unlockedAvatars?: string[];
@@ -3699,6 +3705,7 @@ function buildAccountFromPlayFabPayload(
       : [],
     purchasedPackCounts: mergeMonotonicCountRecords(parsedProfile.purchasedPackCounts),
     storeCoinsSpentByItem: mergeMonotonicCountRecords(parsedProfile.storeCoinsSpentByItem),
+    storePurchaseHistory: mergeStorePurchaseHistory(parsedProfile.storePurchaseHistory),
     chestsOpenedTotal: parsedProfile.chestsOpenedTotal ?? 0,
     packsOpenedTotal: parsedProfile.packsOpenedTotal ?? 0,
     unlockedAvatars: Array.isArray(parsedProfile.unlockedAvatars)
@@ -3981,6 +3988,12 @@ async function reconcileAccountWithCloudRoster(
       account.profile.storeCoinsSpentByItem = mergeMonotonicCountRecords(
         account.profile.storeCoinsSpentByItem,
         rProf.storeCoinsSpentByItem,
+      );
+    }
+    if (Array.isArray(rProf.storePurchaseHistory)) {
+      account.profile.storePurchaseHistory = mergeStorePurchaseHistory(
+        account.profile.storePurchaseHistory,
+        rProf.storePurchaseHistory,
       );
     }
     if (Array.isArray(rProf.claimedInboxRewardIds)) {
@@ -5091,6 +5104,7 @@ async function pushProfileToPlayFab(
           purchasedCosmeticIds: p.purchasedCosmeticIds ?? [],
           purchasedPackCounts: mergeMonotonicCountRecords(p.purchasedPackCounts),
           storeCoinsSpentByItem: mergeMonotonicCountRecords(p.storeCoinsSpentByItem),
+          storePurchaseHistory: mergeStorePurchaseHistory(p.storePurchaseHistory),
           chestsOpenedTotal: p.chestsOpenedTotal ?? 0,
           packsOpenedTotal: p.packsOpenedTotal ?? 0,
           unlockedAvatars: p.unlockedAvatars,
@@ -6295,6 +6309,13 @@ export async function syncStudentRosterFromPlayFab(
               parsed.storeCoinsSpentByItem,
               existing?.profile.storeCoinsSpentByItem,
               (udProf as any)?.storeCoinsSpentByItem,
+            ),
+            storePurchaseHistory: mergeStorePurchaseHistory(
+              mergeStorePurchaseHistory(
+                parsed.storePurchaseHistory,
+                existing?.profile.storePurchaseHistory,
+              ),
+              (udProf as { storePurchaseHistory?: StorePurchaseRecord[] } | undefined)?.storePurchaseHistory,
             ),
             claimedPromoCodeIds: Array.from(
               new Set([
@@ -10214,6 +10235,10 @@ export async function syncSinglePlayerFromPlayFab(identifier: string): Promise<P
                   cloudProfile.storeCoinsSpentByItem,
                   udProf.storeCoinsSpentByItem,
                 ),
+                storePurchaseHistory: mergeStorePurchaseHistory(
+                  cloudProfile.storePurchaseHistory,
+                  udProf.storePurchaseHistory,
+                ),
                 claimedInboxRewardIds: Array.from(
                   new Set([
                     ...(cloudProfile.claimedInboxRewardIds ?? []),
@@ -10629,6 +10654,10 @@ export async function syncSinglePlayerFromPlayFab(identifier: string): Promise<P
               storeCoinsSpentByItem: mergeMonotonicCountRecords(
                 existing.profile.storeCoinsSpentByItem,
                 cloudProfile.storeCoinsSpentByItem,
+              ),
+              storePurchaseHistory: mergeStorePurchaseHistory(
+                existing.profile.storePurchaseHistory,
+                cloudProfile.storePurchaseHistory,
               ),
               unlockedAvatars: Array.from(
                 new Set([
@@ -12224,6 +12253,7 @@ function buildStudentRosterCloudEntry(
     purchasedCosmeticIds: p.purchasedCosmeticIds ?? [],
     purchasedPackCounts: p.purchasedPackCounts ?? {},
     storeCoinsSpentByItem: p.storeCoinsSpentByItem ?? {},
+    storePurchaseHistory: mergeStorePurchaseHistory(p.storePurchaseHistory),
     chestsOpenedTotal: p.chestsOpenedTotal ?? 0,
     packsOpenedTotal: p.packsOpenedTotal ?? 0,
     dailyCheckInCount: p.dailyCheckInCount ?? 0,

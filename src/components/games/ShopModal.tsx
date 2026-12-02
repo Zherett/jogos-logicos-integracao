@@ -23,7 +23,11 @@ import {
   type AvatarLetterVariant,
 } from "@/lib/cosmetics-catalog";
 import { usePlayerAuth } from "@/lib/player-auth";
-import { getActiveAccount, syncActiveProfileChangeToPlayFab } from "@/lib/playfab";
+import {
+  getActiveAccount,
+  getAuthoritativeNow,
+  syncActiveProfileChangeToPlayFab,
+} from "@/lib/playfab";
 import { recordScoreLedgerEntry } from "@/lib/score-history-ledger";
 import { playShopCoinsSpent } from "@/lib/sound";
 import { PackArtwork } from "./PackOpeningModal";
@@ -257,7 +261,7 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
     try {
       // Lê o estado mais recente direto do localStorage para impedir gasto duplicado em múltiplas abas
       const liveProfile = getActiveAccount()?.profile ?? profile;
-      const res = purchaseStoreCardPack(liveProfile, pack, 1);
+      const res = purchaseStoreCardPack(liveProfile, pack, 1, getAuthoritativeNow().toISOString());
       if (!res.ok) {
         setFeedback(res.error ?? "Não foi possível comprar o pacote.");
         return;
@@ -298,7 +302,7 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
     setFeedback(null);
     try {
       const liveProfile = getActiveAccount()?.profile ?? profile;
-      const res = purchaseStoreCosmetic(liveProfile, "avatar", avatar);
+      const res = purchaseStoreCosmetic(liveProfile, "avatar", avatar, getAuthoritativeNow().toISOString());
       if (!res.ok) {
         setFeedback(res.error ?? "Não foi possível comprar o avatar.");
         return;
@@ -344,7 +348,7 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
     setFeedback(null);
     try {
       const liveProfile = getActiveAccount()?.profile ?? profile;
-      const res = purchaseStoreCosmetic(liveProfile, "aura", aura);
+      const res = purchaseStoreCosmetic(liveProfile, "aura", aura, getAuthoritativeNow().toISOString());
       if (!res.ok) {
         setFeedback(res.error ?? "Não foi possível comprar a aura.");
         return;
