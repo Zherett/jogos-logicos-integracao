@@ -434,10 +434,10 @@ export function AdminPromoCodesTab() {
   <meta charset="utf-8" />
   <title>${safeTitle}</title>
   <style>
-    @page { size: A4; margin: 10mm; }
+    @page { size: A4; margin: 8mm; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #fff; }
     .header { text-align: center; margin-bottom: 10px; font-size: 13px; color: #334155; }
-    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
     .card { break-inside: avoid; page-break-inside: avoid; text-align: center; }
     .card img { width: 100%; height: auto; border-radius: 0; display: block; }
     @media print { .no-print { display: none; } }
