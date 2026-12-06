@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildPromoQrPayload,
+  computePromoCardLayout,
   formatPromoCodesListText,
   groupPromoCodesByBatch,
   sanitizeBatchFilename,
@@ -107,5 +108,36 @@ describe("Exportação e Agrupamento por Lote de Códigos Promocionais (promo-co
 
   it("sanitizeBatchFilename normaliza acentos e caracteres especiais", () => {
     assert.equal(sanitizeBatchFilename("Gincana Lógica — 1º Semestre!"), "gincana-logica-1-semestre");
+  });
+
+  it("computePromoCardLayout gera cartão limpo com borda de recorte, sem premiação e nome do lote opcional", () => {
+    const bothDefault = computePromoCardLayout({ contentMode: "both" });
+    assert.equal(bothDefault.width, 600);
+    assert.equal(bothDefault.height, 600);
+    assert.equal(bothDefault.showRewardInfo, false);
+    assert.equal(bothDefault.showBatchName, false);
+    assert.equal(bothDefault.batchNameY, null);
+    assert.ok(bothDefault.qrBox);
+    assert.ok(bothDefault.codeY !== null);
+    assert.ok(bothDefault.qrBox.y + bothDefault.qrBox.size < bothDefault.codeY - 24);
+    assert.ok(bothDefault.codeY + 24 < bothDefault.cutBorder.y + bothDefault.cutBorder.height);
+
+    const bothWithBatch = computePromoCardLayout({ contentMode: "both", includeBatchName: true });
+    assert.equal(bothWithBatch.showRewardInfo, false);
+    assert.equal(bothWithBatch.showBatchName, true);
+    assert.ok(bothWithBatch.batchNameY !== null && bothWithBatch.qrBox !== null);
+    assert.ok(bothWithBatch.batchNameY > bothWithBatch.cutBorder.y);
+    assert.ok(bothWithBatch.batchNameY < bothWithBatch.qrBox.y);
+
+    const qrOnly = computePromoCardLayout({ contentMode: "qr_only" });
+    assert.equal(qrOnly.showRewardInfo, false);
+    assert.ok(qrOnly.qrBox);
+    assert.equal(qrOnly.codeY, null);
+
+    const codeOnly = computePromoCardLayout({ contentMode: "code_only" });
+    assert.equal(codeOnly.showRewardInfo, false);
+    assert.equal(codeOnly.qrBox, null);
+    assert.ok(codeOnly.codeY !== null);
+    assert.ok(codeOnly.codeY + 24 < codeOnly.cutBorder.y + codeOnly.cutBorder.height);
   });
 });

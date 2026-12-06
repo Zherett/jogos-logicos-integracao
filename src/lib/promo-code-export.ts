@@ -162,21 +162,92 @@ export function sanitizeBatchFilename(name: string): string {
   return slug || "lote-codigos";
 }
 
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+export interface PromoCardRenderOptions {
+  contentMode: PromoCardContentMode;
+  qrMode?: PromoQrPayloadMode;
+  baseUrl?: string;
+  includeBatchName?: boolean;
+}
+
+export interface PromoCardLayout {
+  width: number;
+  height: number;
+  cutBorder: { x: number; y: number; width: number; height: number };
+  batchNameY: number | null;
+  qrBox: { x: number; y: number; size: number } | null;
+  codeY: number | null;
+  showBatchName: boolean;
+  showRewardInfo: false;
+}
+
+/**
+ * Calcula as dimensões e posições exatas do cartão limpo de impressão/recorte:
+ * apenas borda externa quadrada/retangular de recorte, QR Code e/ou código abaixo
+ * e (opcionalmente) o nome do lote, nunca exibindo informações de premiação.
+ */
+export function computePromoCardLayout(options: {
+  contentMode: PromoCardContentMode;
+  includeBatchName?: boolean;
+}): PromoCardLayout {
+  const showBatchName = Boolean(options.includeBatchName);
+  const { contentMode } = options;
+  const width = 600;
+  const height =
+    contentMode === "both"
+      ? showBatchName
+        ? 656
+        : 600
+      : contentMode === "qr_only"
+        ? showBatchName
+          ? 644
+          : 600
+        : showBatchName
+          ? 300
+          : 240;
+
+  const cutBorder = {
+    x: 20,
+    y: 20,
+    width: width - 40,
+    height: height - 40,
+  };
+
+  const batchNameY = showBatchName ? 68 : null;
+
+  let qrBox: { x: number; y: number; size: number } | null = null;
+  if (contentMode === "both") {
+    const size = 416;
+    qrBox = {
+      x: (width - size) / 2,
+      y: showBatchName ? 96 : 48,
+      size,
+    };
+  } else if (contentMode === "qr_only") {
+    const size = 480;
+    qrBox = {
+      x: (width - size) / 2,
+      y: showBatchName ? 104 : 60,
+      size,
+    };
+  }
+
+  let codeY: number | null = null;
+  if (contentMode === "both") {
+    codeY = showBatchName ? 586 : 534;
+  } else if (contentMode === "code_only") {
+    codeY = showBatchName ? 196 : 138;
+  }
+
+  return {
+    width,
+    height,
+    cutBorder,
+    batchNameY,
+    qrBox,
+    codeY,
+    showBatchName,
+    showRewardInfo: false,
+  };
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -188,14 +259,9 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-export interface PromoCardRenderOptions {
-  contentMode: PromoCardContentMode;
-  qrMode?: PromoQrPayloadMode;
-  baseUrl?: string;
-}
-
 /**
- * Renderiza um cartão PNG em alta resolução contendo Código Visível, QR Code ou Ambos.
+ * Renderiza um cartão PNG limpo para impressão e recorte (QR Code, código ou ambos),
+ * envolto por uma borda externa quadrada/retangular de corte e sem dados da premiação.
  */
 export async function renderPromoCardDataUrl(
   item: PromoCodeItem,
@@ -205,9 +271,9 @@ export async function renderPromoCardDataUrl(
     throw new Error("Renderização de cartão PNG disponível apenas no navegador.");
   }
 
-  const { contentMode, qrMode = "url", baseUrl } = options;
-  const width = 680;
-  const height = contentMode === "both" ? 820 : contentMode === "qr_only" ? 680 : 380;
+  const { contentMode, qrMode = "url", baseUrl, includeBatchName = false } = options;
+  const layout = computePromoCardLayout({ contentMode, includeBatchName });
+  const { width, height, cutBorder, batchNameY, qrBox, codeY, showBatchName } = layout;
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -217,105 +283,55 @@ export async function renderPromoCardDataUrl(
     throw new Error("Contexto Canvas 2D indisponível neste navegador.");
   }
 
-  // Fundo externo limpo para corte/impressão
-  ctx.fillStyle = "#f8fafc";
+  // Fundo branco puro para impressão econômica e limpa
+  ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, width, height);
 
-  // Cartão branco principal com borda
-  drawRoundedRect(ctx, 20, 20, width - 40, height - 40, 28);
-  ctx.fillStyle = "#ffffff";
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = "#cbd5e1";
-  ctx.stroke();
+  // Quadrado/retângulo maior externo servindo como guia de recorte após impressão
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "#1e293b";
+  ctx.strokeRect(cutBorder.x, cutBorder.y, cutBorder.width, cutBorder.height);
 
-  // Cabeçalho colorido SEMED
-  ctx.save();
-  drawRoundedRect(ctx, 20, 20, width - 40, 112, 28);
-  ctx.clip();
-  const grad = ctx.createLinearGradient(20, 20, width - 20, 132);
-  grad.addColorStop(0, "#7e22ce");
-  grad.addColorStop(1, "#2563eb");
-  ctx.fillStyle = grad;
-  ctx.fillRect(20, 20, width - 40, 112);
-  ctx.restore();
+  // Nome do lote (opcional — desmarcado por padrão)
+  if (showBatchName && batchNameY !== null) {
+    ctx.fillStyle = "#334155";
+    ctx.font = "700 22px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const rawBatch = String(item.batchName || "").trim();
+    const batchLabel = rawBatch.length > 36 ? `${rawBatch.slice(0, 34)}…` : rawBatch;
+    if (batchLabel) {
+      ctx.fillText(batchLabel, width / 2, batchNameY);
+    }
+  }
 
-  ctx.fillStyle = "rgba(255,255,255,0.85)";
-  ctx.font = "bold 16px system-ui, -apple-system, sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText("DESAFIOS DE LÓGICA SEMED • CÓDIGO PROMOCIONAL", width / 2, 62);
-
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "900 26px system-ui, -apple-system, sans-serif";
-  const maxBatchTitle = item.batchName.length > 34 ? `${item.batchName.slice(0, 32)}…` : item.batchName;
-  ctx.fillText(maxBatchTitle, width / 2, 102);
-
-  // Selo de recompensa
-  const rewardText = formatPromoRewardSummary(item.rewards);
-  drawRoundedRect(ctx, 56, 152, width - 112, 50, 14);
-  ctx.fillStyle = "#fef3c7";
-  ctx.fill();
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = "#f59e0b";
-  ctx.stroke();
-
-  ctx.fillStyle = "#92400e";
-  ctx.font = "800 20px system-ui, -apple-system, sans-serif";
-  const trimmedReward = rewardText.length > 48 ? `${rewardText.slice(0, 46)}…` : rewardText;
-  ctx.fillText(`🎁 ${trimmedReward}`, width / 2, 184);
-
-  if (contentMode === "qr_only" || contentMode === "both") {
+  // QR Code limpo
+  if (qrBox) {
     const payload = buildPromoQrPayload(item.code, { mode: qrMode, baseUrl });
     const qrDataUrl = await QRCode.toDataURL(payload, {
       errorCorrectionLevel: "M",
-      margin: 2,
-      width: 390,
+      margin: 1,
+      width: qrBox.size,
       color: {
-        dark: "#0f172a",
+        dark: "#000000",
         light: "#ffffff",
       },
     });
     const qrImg = await loadImage(qrDataUrl);
-    const qrSize = 370;
-    const qrX = (width - qrSize) / 2;
-    const qrY = 224;
-
-    drawRoundedRect(ctx, qrX - 12, qrY - 12, qrSize + 24, qrSize + 24, 20);
-    ctx.fillStyle = "#ffffff";
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "#e2e8f0";
-    ctx.stroke();
-
-    ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+    ctx.drawImage(qrImg, qrBox.x, qrBox.y, qrBox.size, qrBox.size);
   }
 
-  if (contentMode === "code_only" || contentMode === "both") {
-    const boxY = contentMode === "both" ? 634 : 226;
-    drawRoundedRect(ctx, 56, boxY, width - 112, 92, 18);
-    ctx.fillStyle = "#f1f5f9";
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "#94a3b8";
-    ctx.stroke();
-
-    ctx.fillStyle = "#475569";
-    ctx.font = "bold 14px system-ui, -apple-system, sans-serif";
-    ctx.fillText("DIGITE OU ESCANEIE NO MENU DO JOGO", width / 2, boxY + 26);
-
-    ctx.fillStyle = "#0f172a";
-    ctx.font = "900 38px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-    ctx.fillText(item.code, width / 2, boxY + 70);
+  // Código escrito logo abaixo do QR Code (ou centralizado no modo somente código)
+  if (codeY !== null) {
+    ctx.fillStyle = "#000000";
+    ctx.font =
+      contentMode === "code_only"
+        ? "900 48px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+        : "900 44px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(item.code, width / 2, codeY);
   }
-
-  // Rodapé discreto
-  ctx.fillStyle = "#64748b";
-  ctx.font = "600 14px system-ui, -apple-system, sans-serif";
-  const footerText =
-    contentMode === "qr_only"
-      ? "Escaneie o QR Code com a câmera ou no botão Resgatar Código"
-      : "Válido no Portal Desafios de Lógica SEMED Coari";
-  ctx.fillText(footerText, width / 2, height - 38);
 
   return canvas.toDataURL("image/png");
 }

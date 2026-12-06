@@ -95,6 +95,7 @@ export function AdminPromoCodesTab() {
   const [exportScope, setExportScope] = useState<"active" | "all">("active");
   const [exportContentMode, setExportContentMode] = useState<PromoCardContentMode>("both");
   const [exportQrMode, setExportQrMode] = useState<PromoQrPayloadMode>("url");
+  const [exportIncludeBatchName, setExportIncludeBatchName] = useState(false);
   const [exportPreviewUrl, setExportPreviewUrl] = useState<string | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
   const [printingCards, setPrintingCards] = useState(false);
@@ -321,6 +322,7 @@ export function AdminPromoCodesTab() {
     void renderPromoCardDataUrl(exportPreviewItem, {
       contentMode: exportContentMode,
       qrMode: exportQrMode,
+      includeBatchName: exportIncludeBatchName,
     })
       .then((url) => {
         if (!cancelled) setExportPreviewUrl(url);
@@ -331,7 +333,7 @@ export function AdminPromoCodesTab() {
     return () => {
       cancelled = true;
     };
-  }, [exportModalOpen, exportPreviewItem, exportContentMode, exportQrMode]);
+  }, [exportModalOpen, exportPreviewItem, exportContentMode, exportQrMode, exportIncludeBatchName]);
 
   function openExportModal(preferredBatchKey?: string) {
     if (preferredBatchKey) {
@@ -373,6 +375,7 @@ export function AdminPromoCodesTab() {
         {
           contentMode: exportContentMode,
           qrMode: exportQrMode,
+          includeBatchName: exportIncludeBatchName,
         },
         (done, total) => setExportProgress({ done, total }),
       );
@@ -411,6 +414,7 @@ export function AdminPromoCodesTab() {
         const url = await renderPromoCardDataUrl(exportCandidateCodes[i], {
           contentMode: exportContentMode,
           qrMode: exportQrMode,
+          includeBatchName: exportIncludeBatchName,
         });
         dataUrls.push(url);
         setExportProgress({ done: i + 1, total: exportCandidateCodes.length });
@@ -433,9 +437,9 @@ export function AdminPromoCodesTab() {
     @page { size: A4; margin: 10mm; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #fff; }
     .header { text-align: center; margin-bottom: 10px; font-size: 13px; color: #334155; }
-    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
     .card { break-inside: avoid; page-break-inside: avoid; text-align: center; }
-    .card img { width: 100%; height: auto; border-radius: 10px; }
+    .card img { width: 100%; height: auto; border-radius: 0; display: block; }
     @media print { .no-print { display: none; } }
   </style>
 </head>
@@ -1090,17 +1094,17 @@ export function AdminPromoCodesTab() {
                       {
                         id: "both",
                         title: "Código Visível + QR Code (Ambos)",
-                        desc: "Mostra o QR Code para câmera e também o código digitável.",
+                        desc: "Layout limpo com QR Code, código escrito abaixo e borda quadrada de recorte.",
                       },
                       {
                         id: "qr_only",
                         title: "Somente QR Code",
-                        desc: "Cartão apenas com QR Code para escanear (código oculto visualmente).",
+                        desc: "Cartão limpo apenas com QR Code e borda de recorte (sem código visível).",
                       },
                       {
                         id: "code_only",
                         title: "Somente Código Visível",
-                        desc: "Cartão compacto apenas com o código impresso em destaque.",
+                        desc: "Cartão limpo apenas com o código impresso em destaque e borda de recorte.",
                       },
                     ] as const
                   ).map((opt) => (
@@ -1120,6 +1124,23 @@ export function AdminPromoCodesTab() {
                   ))}
                 </div>
               </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border bg-background/80 p-2.5 cursor-pointer select-none hover:bg-muted/30 transition-colors">
+                <input
+                  type="checkbox"
+                  checked={exportIncludeBatchName}
+                  onChange={(e) => setExportIncludeBatchName(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded accent-fuchsia-600 cursor-pointer"
+                />
+                <span className="space-y-0.5">
+                  <span className="block text-xs font-extrabold text-foreground">
+                    Incluir nome do lote no cartão
+                  </span>
+                  <span className="block text-[11px] text-muted-foreground">
+                    Opcional (desmarcado por padrão). Exibe apenas o nome do lote acima do QR/código, sem revelar a premiação.
+                  </span>
+                </span>
+              </label>
 
               {exportContentMode !== "code_only" && (
                 <div className="space-y-1.5">
@@ -1168,7 +1189,7 @@ export function AdminPromoCodesTab() {
                     <img
                       src={exportPreviewUrl}
                       alt={`Prévia do código ${exportPreviewItem.code}`}
-                      className="max-h-[290px] w-auto rounded-xl shadow-sm border"
+                      className="max-h-[290px] w-auto rounded-none shadow-sm border"
                     />
                   ) : (
                     <span className="text-xs text-muted-foreground text-center">
