@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { memo, useEffect, useState, type CSSProperties } from "react";
 import {
   Bomb,
   Bot,
@@ -280,7 +280,7 @@ const SIZE_CLASSES: Record<
   },
 };
 
-export function PlayerAvatarBadge({
+export const PlayerAvatarBadge = memo(function PlayerAvatarBadge({
   avatar,
   secondaryAvatar,
   color = DEFAULT_AVATAR_COLOR,
@@ -309,7 +309,7 @@ export function PlayerAvatarBadge({
     const useSelfFramedEmblem = primaryIsGeometric && !aura;
     return (
       <div
-        className={`relative grid shrink-0 place-items-center overflow-hidden shadow-sm transition-all ${dims.box} ${
+        className={`relative shrink-0 shadow-sm transition-all ${dims.box} ${
           primaryIsGeometric ? "rounded-[22%]" : ""
         } ${useSelfFramedEmblem ? "border-0" : "border-2"} ${auraPres.className} ${className}`}
         style={{
@@ -320,18 +320,20 @@ export function PlayerAvatarBadge({
         }}
         title={activeAvatar.name}
       >
-        <AvatarContent
-          av={activeAvatar}
-          iconClass={dims.icon}
-          letterClass={dims.letter}
-          paletteRef={paletteRef}
-        />
-        {snowActive && (
-          <ChristmasSnowOverlay variant="avatar" className="absolute inset-0 z-15" />
-        )}
-        {isChristmasAura && (
-          <ChristmasAuraLights variant="badge" compact={size === "xs" || size === "sm"} />
-        )}
+        <div className="relative grid h-full w-full place-items-center overflow-hidden rounded-[inherit]">
+          <AvatarContent
+            av={activeAvatar}
+            iconClass={dims.icon}
+            letterClass={dims.letter}
+            paletteRef={paletteRef}
+          />
+          {snowActive && (
+            <ChristmasSnowOverlay variant="avatar" className="absolute inset-0 z-15" />
+          )}
+          {isChristmasAura && (
+            <ChristmasAuraLights variant="badge" compact={size === "xs" || size === "sm"} />
+          )}
+        </div>
       </div>
     );
   }
@@ -340,7 +342,7 @@ export function PlayerAvatarBadge({
 
   return (
     <div
-      className={`relative shrink-0 overflow-hidden shadow-sm transition-all perspective-1000 ${dims.box} ${
+      className={`relative shrink-0 shadow-sm transition-all perspective-1000 ${dims.box} ${
         primaryIsGeometric && secondaryIsGeometric ? "rounded-[22%]" : ""
       } ${bothSelfFramedEmblems ? "border-0" : "border-2"} ${auraPres.className} ${className}`}
       style={{
@@ -351,54 +353,56 @@ export function PlayerAvatarBadge({
       }}
       title={`${activeAvatar.name} ⇄ ${secondaryAvatar.name}`}
     >
-      <div className="relative h-full w-full preserve-3d animate-avatar-dual-spin">
-        {/* Face A (Avatar Principal) */}
-        <div
-          className="absolute inset-0 grid place-items-center backface-hidden animate-avatar-dual-face-a"
-          style={{
-            backgroundColor: primaryHasSafeImg || primaryIsGeometric ? undefined : `${safeColor}22`,
-          }}
-        >
-          <AvatarContent
-            av={activeAvatar}
-            iconClass={dims.icon}
-            letterClass={dims.letter}
-            paletteRef={paletteRef}
-          />
+      <div className="relative h-full w-full overflow-hidden rounded-[inherit]">
+        <div className="relative h-full w-full preserve-3d animate-avatar-dual-spin">
+          {/* Face A (Avatar Principal) */}
+          <div
+            className="absolute inset-0 grid place-items-center backface-hidden animate-avatar-dual-face-a"
+            style={{
+              backgroundColor: primaryHasSafeImg || primaryIsGeometric ? undefined : `${safeColor}22`,
+            }}
+          >
+            <AvatarContent
+              av={activeAvatar}
+              iconClass={dims.icon}
+              letterClass={dims.letter}
+              paletteRef={paletteRef}
+            />
+          </div>
+
+          {/* Face B (Avatar Secundário) */}
+          <div
+            className="absolute inset-0 grid place-items-center backface-hidden animate-avatar-dual-face-b"
+            style={{
+              backgroundColor: secondaryHasSafeImg || secondaryIsGeometric ? undefined : `${safeColor}22`,
+            }}
+          >
+            <AvatarContent
+              av={secondaryAvatar}
+              iconClass={dims.icon}
+              letterClass={dims.letter}
+              paletteRef={paletteRef}
+            />
+          </div>
         </div>
 
-        {/* Face B (Avatar Secundário) */}
+        {snowActive && (
+          <ChristmasSnowOverlay variant="avatar" className="absolute inset-0 z-15" />
+        )}
+
+        {isChristmasAura && (
+          <ChristmasAuraLights variant="badge" compact={size === "xs" || size === "sm"} />
+        )}
+
+        {/* Efeito Foil acionado logo ao completar cada giro */}
         <div
-          className="absolute inset-0 grid place-items-center backface-hidden animate-avatar-dual-face-b"
-          style={{
-            backgroundColor: secondaryHasSafeImg || secondaryIsGeometric ? undefined : `${safeColor}22`,
-          }}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-20 overflow-hidden animate-avatar-dual-foil-overlay"
         >
-          <AvatarContent
-            av={secondaryAvatar}
-            iconClass={dims.icon}
-            letterClass={dims.letter}
-            paletteRef={paletteRef}
-          />
+          <div className="card-foil-gradient absolute inset-0 opacity-90" />
+          <div className="card-foil-shimmer absolute inset-y-0 w-3/5 opacity-95 animate-avatar-dual-foil-sweep" />
         </div>
-      </div>
-
-      {snowActive && (
-        <ChristmasSnowOverlay variant="avatar" className="absolute inset-0 z-15" />
-      )}
-
-      {isChristmasAura && (
-        <ChristmasAuraLights variant="badge" compact={size === "xs" || size === "sm"} />
-      )}
-
-      {/* Efeito Foil acionado logo ao completar cada giro */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-20 overflow-hidden animate-avatar-dual-foil-overlay"
-      >
-        <div className="card-foil-gradient absolute inset-0 opacity-90" />
-        <div className="card-foil-shimmer absolute inset-y-0 w-3/5 opacity-95 animate-avatar-dual-foil-sweep" />
       </div>
     </div>
   );
-}
+});

@@ -434,6 +434,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
   const [selectedAdminTurma, setSelectedAdminTurma] = useState<TurmaCode | "TODAS">("TODAS");
   const [adminStudentsVisibleLimit, setAdminStudentsVisibleLimit] = useState<number>(24);
   const [registeredStudents, setRegisteredStudents] = useState<PlayerProfile[]>([]);
+  const registeredStudentsRef = useRef<PlayerProfile[]>([]);
+  registeredStudentsRef.current = registeredStudents;
   const [trashPlayers, setTrashPlayers] = useState<PlayerProfile[]>([]);
   const [turmaRequests, setTurmaRequests] = useState<TurmaChangeRequest[]>([]);
 
@@ -626,7 +628,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
     setAdminStudentsVisibleLimit(24);
   }, [selectedAdminSchool, selectedAdminTurma]);
 
-  // Polling de presença e histórico X1 isolado (só roda quando o painel está autenticado como ADM)
+  // Polling de presença e histórico X1 isolado (só roda nas abas que exibem presença ou X1)
   useEffect(() => {
     if (!open || !auth.isAdmin) return;
     const isPresenceTab = tab === "turmas" || tab === "sistema";
@@ -636,24 +638,33 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
       if (isPresenceTab) setPresenceTick((t) => t + 1);
     };
     const onX1HistoryUpdated = () => {
-      setX1History(loadX1MatchHistory());
+      if (isX1Tab) setX1History(loadX1MatchHistory());
     };
     window.addEventListener(PRESENCE_UPDATED_EVENT, onPresenceChange);
     window.addEventListener("desafios:x1-history-updated", onX1HistoryUpdated);
 
+    if (!isPresenceTab && !isX1Tab) {
+      return () => {
+        window.removeEventListener(PRESENCE_UPDATED_EVENT, onPresenceChange);
+        window.removeEventListener("desafios:x1-history-updated", onX1HistoryUpdated);
+      };
+    }
+
     const presencePoll = window.setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void syncPresenceFromPlayFab();
       if (isPresenceTab) {
-        void syncPresenceFromUserData(getAllRegisteredPlayers());
+        void syncPresenceFromPlayFab();
+        const roster =
+          registeredStudentsRef.current.length > 0
+            ? registeredStudentsRef.current
+            : getAllRegisteredPlayers();
+        void syncPresenceFromUserData(roster);
+        setPresenceTick((t) => t + 1);
       }
       if (isX1Tab) {
         void syncX1WithPlayFabCloud();
       }
-      if (isPresenceTab) {
-        setPresenceTick((t) => t + 1);
-      }
-    }, 4000);
+    }, 15_000);
 
     return () => {
       window.removeEventListener(PRESENCE_UPDATED_EVENT, onPresenceChange);

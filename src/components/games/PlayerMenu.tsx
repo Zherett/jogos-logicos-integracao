@@ -423,9 +423,13 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
       }
     }
 
-    // Função de sincronização com o PlayFab Cloud a cada 20 segundos (apenas quando a aba está visível)
-    const syncInboxCloud = async () => {
+    // Função de sincronização com o PlayFab Cloud com cooldown para evitar excesso de IO/rede ao trocar de aba
+    let lastCloudSyncAt = Date.now();
+    const syncInboxCloud = async (force = false) => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (!force && now - lastCloudSyncAt < 25_000) return;
+      lastCloudSyncAt = now;
       try {
         await syncAdminConfigFromPlayFab();
         const counts = updateCounts();
@@ -439,11 +443,11 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
     };
 
     // 1. Sincronização periódica da nuvem a cada 60 segundos (foco e BroadcastChannel já atualizam na hora)
-    const pollTimer = setInterval(syncInboxCloud, 60000);
+    const pollTimer = setInterval(() => void syncInboxCloud(true), 60000);
 
-    // 2. Sincronização imediata ao focar na janela/aba
+    // 2. Sincronização ao focar na janela/aba (com cooldown de 25s)
     const handleFocus = () => {
-      void syncInboxCloud();
+      void syncInboxCloud(false);
     };
     window.addEventListener("focus", handleFocus);
 

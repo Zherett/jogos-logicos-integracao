@@ -160,6 +160,34 @@ describe("Catálogo de Cosméticos e Regras da Loja", () => {
     assert.ok(bytes < 1000, `Esperava < 1 KB sem cardsCatalog, recebeu ${bytes} bytes`);
   });
 
+  it("reutiliza referências em cache O(1) em resolveEquippedAvatar e resolveEquippedAura para evitar clonagem no Ranking", () => {
+    const customAvatars: AvatarDefinition[] = [
+      {
+        id: "avatar_geo_prisma",
+        name: "Prisma Custom",
+        description: "Override",
+        category: "emblem",
+        geometricAvatarId: "prisma",
+        priceCoins: 180,
+        enabled: true,
+      },
+    ];
+    const profile: CosmeticProfileSlice = {
+      unlockedAvatars: ["avatar_geo_prisma"],
+      equippedAvatar: { id: "avatar_geo_prisma", color: "#38BDF8" },
+      unlockedAuras: [CHRISTMAS_AURA_ID],
+      equippedAuraId: CHRISTMAS_AURA_ID,
+    };
+
+    const firstAv = resolveEquippedAvatar(profile, customAvatars);
+    const secondAv = resolveEquippedAvatar(profile, customAvatars);
+    assert.strictEqual(firstAv.avatar, secondAv.avatar);
+
+    const firstAura = resolveEquippedAura(profile);
+    const secondAura = resolveEquippedAura(profile);
+    assert.strictEqual(firstAura, secondAura);
+  });
+
   it("aloca itens iguais no mesmo slot com quantidade ilimitada e tipos diferentes em slots separados até 15", () => {
     const p1 = DEFAULT_CARD_PACKS[0];
     const p2 = DEFAULT_CARD_PACKS[1];

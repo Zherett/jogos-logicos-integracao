@@ -62,8 +62,26 @@ import {
   filterStorePurchaseOrders,
   formatStorePurchaseTimestamp,
   type StoreAnalyticsItemKind,
+  type StoreAnalyticsReport,
   type StoreAnalyticsSortBy,
 } from "@/lib/store-analytics";
+
+const EMPTY_STORE_SALES_REPORT: StoreAnalyticsReport = {
+  totalCoinsSpent: 0,
+  totalItemsPurchased: 0,
+  distinctItemsPurchased: 0,
+  uniqueBuyersCount: 0,
+  analyzedPlayersCount: 0,
+  excludedAdminAndTestCount: 0,
+  untrackedLegacyCoins: 0,
+  byKind: {
+    avatar: { units: 0, coinsSpent: 0, distinctItems: 0 },
+    aura: { units: 0, coinsSpent: 0, distinctItems: 0 },
+    pack: { units: 0, coinsSpent: 0, distinctItems: 0 },
+  },
+  items: [],
+  purchases: [],
+};
 import { getAuraPresentation, PlayerAvatarBadge } from "./PlayerAvatarBadge";
 
 interface AdminStoreTabProps {
@@ -146,52 +164,54 @@ export function AdminStoreTab({
   const avatarById = useMemo(() => new Map(avatars.map((a) => [a.id, a])), [avatars]);
   const auraById = useMemo(() => new Map(auras.map((a) => [a.id, a])), [auras]);
 
-  const resolvedStudents = useMemo(
-    () => (students && students.length > 0 ? students : getAllRegisteredPlayers()),
-    [students],
-  );
+  const isSalesSection = section === "vendas";
 
-  const salesReport = useMemo(
-    () =>
-      computeStoreSalesReport(
-        resolvedStudents,
-        {
-          avatarsCatalog: draft.avatarsCatalog,
-          aurasCatalog: draft.aurasCatalog,
-          cardPacks: draft.cardPacks,
-        },
-        { includeAdminAndTest },
-      ),
-    [
+  const resolvedStudents = useMemo(() => {
+    if (!isSalesSection) return [];
+    return students && students.length > 0 ? students : getAllRegisteredPlayers();
+  }, [isSalesSection, students]);
+
+  const salesReport = useMemo(() => {
+    if (!isSalesSection) return EMPTY_STORE_SALES_REPORT;
+    return computeStoreSalesReport(
       resolvedStudents,
-      draft.avatarsCatalog,
-      draft.aurasCatalog,
-      draft.cardPacks,
-      includeAdminAndTest,
-    ],
-  );
+      {
+        avatarsCatalog: draft.avatarsCatalog,
+        aurasCatalog: draft.aurasCatalog,
+        cardPacks: draft.cardPacks,
+      },
+      { includeAdminAndTest },
+    );
+  }, [
+    isSalesSection,
+    resolvedStudents,
+    draft.avatarsCatalog,
+    draft.aurasCatalog,
+    draft.cardPacks,
+    includeAdminAndTest,
+  ]);
 
-  const filteredSalesItems = useMemo(
-    () =>
-      filterAndSortStoreReportItems(salesReport.items, {
-        kind: salesKindFilter,
-        search: salesSearch,
-        sortBy: salesSortBy,
-      }),
-    [salesReport.items, salesKindFilter, salesSearch, salesSortBy],
-  );
+  const filteredSalesItems = useMemo(() => {
+    if (!isSalesSection) return [];
+    return filterAndSortStoreReportItems(salesReport.items, {
+      kind: salesKindFilter,
+      search: salesSearch,
+      sortBy: salesSortBy,
+    });
+  }, [isSalesSection, salesReport.items, salesKindFilter, salesSearch, salesSortBy]);
 
-  const filteredSalesOrders = useMemo(
-    () =>
-      filterStorePurchaseOrders(salesReport.purchases, {
-        kind: salesKindFilter,
-        search: salesSearch,
-      }),
-    [salesReport.purchases, salesKindFilter, salesSearch],
-  );
+  const filteredSalesOrders = useMemo(() => {
+    if (!isSalesSection) return [];
+    return filterStorePurchaseOrders(salesReport.purchases, {
+      kind: salesKindFilter,
+      search: salesSearch,
+    });
+  }, [isSalesSection, salesReport.purchases, salesKindFilter, salesSearch]);
 
   const hasHiddenAdminPurchases = useMemo(() => {
-    if (includeAdminAndTest || salesReport.excludedAdminAndTestCount === 0) return false;
+    if (!isSalesSection || includeAdminAndTest || salesReport.excludedAdminAndTestCount === 0) {
+      return false;
+    }
     return resolvedStudents.some((p) => {
       if (!isAdminOrTestAccount(p)) return false;
       const spent = Number(p.coinsSpentTotal) || 0;
@@ -199,7 +219,7 @@ export function AdminStoreTab({
       const hasPacks = Object.values(p.purchasedPackCounts ?? {}).some((v) => Number(v) > 0);
       return spent > 0 || cosLen > 0 || hasPacks;
     });
-  }, [includeAdminAndTest, salesReport.excludedAdminAndTestCount, resolvedStudents]);
+  }, [isSalesSection, includeAdminAndTest, salesReport.excludedAdminAndTestCount, resolvedStudents]);
 
   async function handleRefreshSalesFromCloud() {
     if (!onSyncStudents || syncingStudents || localSyncingStudents) return;

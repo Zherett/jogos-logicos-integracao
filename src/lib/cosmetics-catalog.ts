@@ -919,18 +919,61 @@ export function getUnlockedAuraIds(profile?: CosmeticProfileSlice | null): strin
   return Array.from(set);
 }
 
+const DEFAULT_AVATAR_LOOKUP_MAP: ReadonlyMap<string, AvatarDefinition> = new Map(
+  DEFAULT_AVATARS.map((a) => [a.id, a]),
+);
+const DEFAULT_AURA_LOOKUP_MAP: ReadonlyMap<string, AuraDefinition> = new Map(
+  DEFAULT_AURAS.map((a) => [a.id, a]),
+);
+const mergedAvatarMapCache = new WeakMap<
+  readonly AvatarDefinition[],
+  ReadonlyMap<string, AvatarDefinition>
+>();
+const mergedAuraMapCache = new WeakMap<
+  readonly AuraDefinition[],
+  ReadonlyMap<string, AuraDefinition>
+>();
+
+function getMergedAvatarLookupMap(
+  avatarsCatalog?: readonly AvatarDefinition[] | null,
+): ReadonlyMap<string, AvatarDefinition> {
+  if (!avatarsCatalog || avatarsCatalog.length === 0) {
+    return DEFAULT_AVATAR_LOOKUP_MAP;
+  }
+  const cached = mergedAvatarMapCache.get(avatarsCatalog);
+  if (cached) return cached;
+  const merged = mergeWithDefaultAvatars(avatarsCatalog as AvatarDefinition[]);
+  const map = new Map<string, AvatarDefinition>(merged.map((a) => [a.id, a]));
+  mergedAvatarMapCache.set(avatarsCatalog, map);
+  return map;
+}
+
+function getMergedAuraLookupMap(
+  aurasCatalog?: readonly AuraDefinition[] | null,
+): ReadonlyMap<string, AuraDefinition> {
+  if (!aurasCatalog || aurasCatalog.length === 0) {
+    return DEFAULT_AURA_LOOKUP_MAP;
+  }
+  const cached = mergedAuraMapCache.get(aurasCatalog);
+  if (cached) return cached;
+  const merged = mergeWithDefaultAuras(aurasCatalog as AuraDefinition[]);
+  const map = new Map<string, AuraDefinition>(merged.map((a) => [a.id, a]));
+  mergedAuraMapCache.set(aurasCatalog, map);
+  return map;
+}
+
 export function resolveEquippedAvatar(
   profile?: CosmeticProfileSlice | null,
   avatarsCatalog?: AvatarDefinition[] | null,
 ): { avatar: AvatarDefinition; secondaryAvatar: AvatarDefinition | null; color: string } {
-  const catalog = mergeWithDefaultAvatars(avatarsCatalog);
+  const catalogMap = getMergedAvatarLookupMap(avatarsCatalog);
   const unlocked = new Set(getUnlockedAvatarIds(profile));
   const desiredId = profile?.equippedAvatar?.id;
   const matched =
     desiredId && unlocked.has(desiredId)
-      ? catalog.find((a) => a.id === desiredId)
+      ? catalogMap.get(desiredId)
       : undefined;
-  const avatar = matched ?? catalog.find((a) => a.id === DEFAULT_AVATAR_ID) ?? DEFAULT_AVATARS[0];
+  const avatar = matched ?? catalogMap.get(DEFAULT_AVATAR_ID) ?? DEFAULT_AVATARS[0];
 
   let secondaryAvatar: AvatarDefinition | null = null;
   const desiredSecondaryId = profile?.equippedAvatar?.secondaryId;
@@ -940,7 +983,7 @@ export function resolveEquippedAvatar(
     desiredSecondaryId !== avatar.id &&
     unlocked.has(desiredSecondaryId)
   ) {
-    secondaryAvatar = catalog.find((a) => a.id === desiredSecondaryId) ?? null;
+    secondaryAvatar = catalogMap.get(desiredSecondaryId) ?? null;
   }
 
   const validColor = sanitizeHex6(profile?.equippedAvatar?.color, DEFAULT_AVATAR_COLOR);
@@ -956,8 +999,8 @@ export function resolveEquippedAura(
   if (!desiredId) return null;
   const unlocked = new Set(getUnlockedAuraIds(profile));
   if (!unlocked.has(desiredId)) return null;
-  const catalog = mergeWithDefaultAuras(aurasCatalog);
-  return catalog.find((a) => a.id === desiredId) ?? null;
+  const catalogMap = getMergedAuraLookupMap(aurasCatalog);
+  return catalogMap.get(desiredId) ?? null;
 }
 
 export function grantCosmeticToProfile<T extends CosmeticProfileSlice>(

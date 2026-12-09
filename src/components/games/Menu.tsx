@@ -209,7 +209,7 @@ export function Menu({
       <div
         role="tablist"
         aria-label="Seções da página inicial"
-        className="grid grid-cols-2 items-center rounded-full border border-border/70 bg-card/70 p-1.5 shadow-2xs backdrop-blur-sm"
+        className="grid grid-cols-2 items-center rounded-full border border-border/70 bg-card/90 p-1.5 shadow-2xs"
       >
         <button
           type="button"

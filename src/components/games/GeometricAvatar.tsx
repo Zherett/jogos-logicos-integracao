@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 import {
   DEFAULT_GEOMETRIC_PALETTE_ID,
   GEOMETRIC_AVATAR_PALETTES,
@@ -955,7 +955,7 @@ function renderGeometry(
   }
 }
 
-export function GeometricAvatar({
+export const GeometricAvatar = memo(function GeometricAvatar({
   avatarId,
   paletteId = DEFAULT_GEOMETRIC_PALETTE_ID,
   size = 64,
@@ -1102,4 +1102,4 @@ export function GeometricAvatar({
       )}
     </svg>
   );
-}
+});
