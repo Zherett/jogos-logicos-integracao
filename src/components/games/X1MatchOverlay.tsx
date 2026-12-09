@@ -28,12 +28,14 @@ import { resolvePlayerAvatar } from "@/lib/avatar";
 import { getX1ArenaTheme } from "@/lib/x1-arenas";
 import { playCorrect, playTone, playWrong } from "@/lib/sound";
 import { useSafeTimeouts } from "@/lib/use-safe-timeouts";
+import { detectOfficialClockSleepDrift } from "@/lib/official-time";
 import {
   X1_MINADO_TURN_SELECT_TIMEOUT_SEC,
   answerX1MinadoQuestion,
   closeX1Room,
   confirmX1HostReady,
   consolidateAndFinishX1ByTimeout,
+  consolidateX1FinishedMatch,
   forfeitX1DisconnectedOpponent,
   forfeitX1Match,
   generateDeterministicRobotClashQuestion,
@@ -55,7 +57,7 @@ import {
 
 interface Props {
   initialRoom: X1Room;
-  onExitX1: (returnToArena?: boolean) => void;
+  onExitX1: (returnToArena?: boolean, notice?: string) => void;
 }
 
 export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
@@ -110,18 +112,26 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
   const [myQuestionIdx, setMyQuestionIdx] = useState(() => me.currentQuestionIdx ?? 0);
   const [confirmForfeitOpen, setConfirmForfeitOpen] = useState(false);
   const [isConsolidatingFinal, setIsConsolidatingFinal] = useState(false);
+  const [finalResultVerified, setFinalResultVerified] = useState(
+    () => initialRoom.status === "finished" && Boolean(initialRoom.forfeitByPlayerId),
+  );
+  const finalVerificationStartedRef = useRef(false);
   const timeoutTriggeredRef = useRef(false);
   const raceLockRef = useRef(false);
   const minadoAnswerLockRef = useRef(false);
   const hostReadySentRef = useRef(false);
+  const flippingCardRef = useRef<string | null>(null);
+  flippingCardRef.current = flippingCardId;
+  const prevMyHpRef = useRef<number>(me.hp);
+  const rpgStepRef = useRef<number>(me.correct + me.wrong);
 
   const arenaTheme = getX1ArenaTheme(room.seed);
   const hostAvatar = resolvePlayerAvatar(room.host.avatar, room.seed, "left");
   const guestAvatar = resolvePlayerAvatar(room.guest?.avatar, room.seed, "right");
 
-  // Calibra relógio UTC do servidor PlayFab ao montar o overlay da partida
+  // Calibra relógio UTC do servidor PlayFab (amostragem limpa de menor RTT) ao montar o overlay da partida
   useEffect(() => {
-    void syncX1ServerClockOffset();
+    void syncX1ServerClockOffset(true, 2);
   }, []);
 
   // Sincroniza índice da questão caso a sala seja restaurada após F5/minimização no celular
@@ -129,6 +139,48 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
     const remoteIdx = me.currentQuestionIdx ?? 0;
     setMyQuestionIdx((cur) => (remoteIdx > cur ? remoteIdx : cur));
   }, [me.currentQuestionIdx]);
+
+  // Ressincroniza a questão do RPG caso o progresso seja restaurado após F5/re-sync
+  useEffect(() => {
+    if (room.gameId !== "rpg") return;
+    const step = me.correct + me.wrong;
+    if (step > rpgStepRef.current) {
+      rpgStepRef.current = step;
+      setQuestion(generateDeterministicRobotClashQuestion(room.seed, step));
+    }
+  }, [room.gameId, room.seed, me.correct, me.wrong]);
+
+  // Feedback visual e sonoro quando o OPONENTE acerta um golpe ou Super Raio na Batalha de Robôs
+  useEffect(() => {
+    if (room.gameId !== "rpg" || room.status !== "playing") {
+      prevMyHpRef.current = me.hp;
+      return;
+    }
+    const prevHp = prevMyHpRef.current;
+    if (me.hp < prevHp) {
+      const lost = prevHp - me.hp;
+      prevMyHpRef.current = me.hp;
+      playWrong();
+      if (isHost) {
+        setHostPose("hit");
+        setGuestPose("attack");
+      } else {
+        setGuestPose("hit");
+        setHostPose("attack");
+      }
+      if (lost >= 3) {
+        playTone(220, 0.25, "sawtooth");
+        setBanner(`⚡ ${opponent?.nick ?? "Oponente"} disparou um SUPER RAIO! (−${lost} HP)`);
+        schedule(() => setBanner(null), 2200);
+      }
+      schedule(() => {
+        setHostPose("idle");
+        setGuestPose("idle");
+      }, 450);
+    } else if (me.hp > prevHp) {
+      prevMyHpRef.current = me.hp;
+    }
+  }, [room.gameId, room.status, me.hp, isHost, opponent?.nick, schedule]);
 
   // Heartbeat contínuo na partida para detectar desconexão real do oponente (W.O. apenas por botão Desistir ou ausência > 45s)
   useEffect(() => {
@@ -160,15 +212,22 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
     const totalAnswers =
       (room.host.correct + room.host.wrong) +
       ((room.guest?.correct ?? 0) + (room.guest?.wrong ?? 0));
-    const startedMs = room.startedAt ?? room.createdAt ?? 0;
-    const elapsedMs = startedMs > 0 ? Math.max(0, Date.now() - startedMs) : 0;
+    const hasMinadoAction =
+      room.gameId === "minado" &&
+      (Boolean(room.minadoState?.activeQuestion) ||
+        Object.keys(room.minadoState?.revealed ?? {}).length > 0);
+    const elapsedMs = room.startedAtServerMs
+      ? Math.max(0, getX1ServerNow() - room.startedAtServerMs)
+      : room.startedAt
+        ? Math.max(0, Date.now() - room.startedAt)
+        : 0;
     const isEarlyZeroEffortAbort =
       room.status === "countdown" ||
-      (room.status === "playing" && totalAnswers === 0 && elapsedMs < 15_000);
+      (room.status === "playing" && totalAnswers === 0 && !hasMinadoAction && elapsedMs < 15_000);
 
     setConfirmForfeitOpen(false);
     if (isEarlyZeroEffortAbort) {
-      // Abandono antes de iniciar ou nos primeiros 15s sem respostas: anula sala sem conceder vitória/W.O.
+      // Abandono antes de iniciar ou nos primeiros 15s sem jogadas: anula sala sem conceder vitória/W.O.
       rewardSavedRef.current = true;
       closeX1Room(room.code);
       onExitX1();
@@ -211,9 +270,9 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
       if (latest) {
         setRoom({ ...latest });
       } else {
-        // Sala anulada/cancelada (ex.: aborto precoce do oponente nos primeiros 15s) -> libera participante sem penalidade
+        // Sala anulada/cancelada (ex.: aborto precoce do oponente nos primeiros 15s) -> libera participante com aviso claro
         rewardSavedRef.current = true;
-        onExitX1(true);
+        onExitX1(true, `${opponent?.nick ?? "O oponente"} cancelou a partida antes do início.`);
       }
     };
     const unsub = subscribeX1Updates(refresh);
@@ -223,11 +282,27 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
       void syncX1WithPlayFabCloud(initialRoom.code).then(refresh);
     }, pollMs);
 
+    // Ao voltar de segundo plano (ex.: celular/troca de aba), recalibra relógio se houve drift e sincroniza imediatamente
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        if (detectOfficialClockSleepDrift(2_000)) {
+          void syncX1ServerClockOffset(true, 2);
+        }
+        void syncX1WithPlayFabCloud(initialRoom.code).then(refresh);
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+
     return () => {
       unsub();
       window.clearInterval(cloudInterval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
-  }, [initialRoom.code, room.status, onExitX1]);
+  }, [initialRoom.code, room.status, opponent?.nick, onExitX1]);
 
   // Handshake de prontidão + contagem regressiva simultânea (10s) baseada no relógio UTC do servidor PlayFab
   useEffect(() => {
@@ -246,10 +321,11 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
 
     const interval = window.setInterval(() => {
       const now = Date.now();
+      const serverNow = getX1ServerNow();
       setNowTick(now);
 
       if (room.countdownEndsAtServerMs) {
-        if (getX1ServerNow(now) >= room.countdownEndsAtServerMs) {
+        if (serverNow >= room.countdownEndsAtServerMs) {
           const started = startX1MatchAfterCountdown(room.code);
           if (started) setRoom({ ...started });
         }
@@ -264,15 +340,15 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
         return;
       }
 
-      // Fallback de segurança caso o host demore > 5s para confirmar handshake por oscilação de rede (throttle 1000ms)
+      // Fallback de segurança caso o host demore > 6.5s após o push para confirmar handshake (throttle 1000ms)
       if (
         !isHost &&
         room.guestJoinedAtServerMs &&
-        getX1ServerNow(now) - room.guestJoinedAtServerMs >= 5000 &&
+        serverNow - room.guestJoinedAtServerMs >= 6500 &&
         now - lastFallbackAttemptRef.current >= 1000
       ) {
         lastFallbackAttemptRef.current = now;
-        void triggerX1CountdownFallbackIfStuck(room.code, 5000).then((updated) => {
+        void triggerX1CountdownFallbackIfStuck(room.code, 6500).then((updated) => {
           if (updated) setRoom({ ...updated });
         });
       }
@@ -298,9 +374,10 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
 
     const computeAndCheck = () => {
       const now = Date.now();
+      const serverNow = getX1ServerNow();
       setNowTick(now);
       const elapsed = room.startedAtServerMs
-        ? Math.max(0, Math.floor((getX1ServerNow(now) - room.startedAtServerMs) / 1000))
+        ? Math.max(0, Math.floor((serverNow - room.startedAtServerMs) / 1000))
         : Math.max(0, Math.floor((now - (room.startedAt ?? room.createdAt)) / 1000));
 
       if (room.durationSec <= 0) {
@@ -345,9 +422,10 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
 
     const timer = window.setInterval(() => {
       const now = Date.now();
+      const serverNow = getX1ServerNow();
       setNowTick(now);
       const expired = activeQ.expiresAtServerMs
-        ? getX1ServerNow(now) >= activeQ.expiresAtServerMs + marginMs
+        ? serverNow >= activeQ.expiresAtServerMs + marginMs
         : now >= activeQ.expiresAt + marginMs;
       if (expired && questionTimeoutSentForRef.current !== qKey) {
         questionTimeoutSentForRef.current = qKey;
@@ -383,9 +461,12 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
 
     const timer = window.setInterval(() => {
       const now = Date.now();
+      const serverNow = getX1ServerNow();
       setNowTick(now);
+      // Não dispara timeout local enquanto o jogador já clicou na carta e a animação de virar (320ms) está rodando
+      if (isMyTurn && flippingCardRef.current) return;
       const expired = turnStartedAtServerMs
-        ? getX1ServerNow(now) >= turnStartedAtServerMs + X1_MINADO_TURN_SELECT_TIMEOUT_SEC * 1000 + marginMs
+        ? serverNow >= turnStartedAtServerMs + X1_MINADO_TURN_SELECT_TIMEOUT_SEC * 1000 + marginMs
         : now >= turnStartedAt + X1_MINADO_TURN_SELECT_TIMEOUT_SEC * 1000 + marginMs;
       if (expired && turnTimeoutSentForSeqRef.current !== seqKey) {
         turnTimeoutSentForSeqRef.current = seqKey;
@@ -441,9 +522,35 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
     return () => window.clearInterval(autoCloseTimer);
   }, [room.status, room.code, onExitX1]);
 
-  // Save XP / victory / defeat / draw in profile when match finishes
+  // Consolidação anti-split-brain ao entrar em "finished": sincroniza últimos eventos/respostas
+  // antes de exibir o vencedor definitivo e gravar XP/vitórias no PlayFab
   useEffect(() => {
-    if (!isParticipant || room.status !== "finished" || rewardSavedRef.current) return;
+    if (room.status !== "finished") {
+      finalVerificationStartedRef.current = false;
+      setFinalResultVerified(false);
+      return;
+    }
+    if (room.forfeitByPlayerId) {
+      setFinalResultVerified(true);
+      return;
+    }
+    if (finalVerificationStartedRef.current) return;
+    finalVerificationStartedRef.current = true;
+    let active = true;
+    void consolidateX1FinishedMatch(room.code, myId, 1200).then((verifiedRoom) => {
+      if (!active) return;
+      if (verifiedRoom) setRoom({ ...verifiedRoom });
+      setFinalResultVerified(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [room.status, room.code, room.forfeitByPlayerId, myId]);
+
+  // Save XP / victory / defeat / draw in profile when match finishes AND final consensus is verified
+  useEffect(() => {
+    if (!isParticipant || room.status !== "finished" || !finalResultVerified || rewardSavedRef.current)
+      return;
     rewardSavedRef.current = true;
 
     const wonX1 = room.winnerId === myId;
@@ -473,7 +580,19 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
         opponentSchool: opponent?.school ?? "",
       });
     }
-  }, [room.status, room.winnerId, room.gameId, myId, me.score, me.correct, me.wrong, auth]);
+  }, [
+    isParticipant,
+    room.status,
+    finalResultVerified,
+    room.winnerId,
+    room.gameId,
+    myId,
+    me.score,
+    me.correct,
+    me.wrong,
+    opponent?.school,
+    auth,
+  ]);
 
   // Robot battle answer handler com trava anti-duplo-clique
   const handleRobotAnswer = useCallback(
@@ -541,6 +660,7 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
       if (res.room) setRoom({ ...res.room });
 
       const nextStep = me.correct + me.wrong + 1;
+      rpgStepRef.current = nextStep;
       const nextQ = generateDeterministicRobotClashQuestion(room.seed, nextStep);
       setQuestion(nextQ);
     },
@@ -744,13 +864,14 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
   // 1. TELA DE CONTAGEM REGRESSIVA SINCRONIZADA (10s UTC)
   // ==========================================
   if (room.status === "countdown") {
+    const serverNowRender = getX1ServerNow();
     const waitingHandshake =
       !room.countdownEndsAtServerMs &&
       (room.hostReady === false || !room.countdownEndsAt);
     const countdownRem = waitingHandshake
       ? null
       : room.countdownEndsAtServerMs
-        ? Math.max(0, Math.ceil((room.countdownEndsAtServerMs - getX1ServerNow(nowTick)) / 1000))
+        ? Math.max(0, Math.ceil((room.countdownEndsAtServerMs - serverNowRender) / 1000))
         : Math.max(0, Math.ceil(((room.countdownEndsAt ?? nowTick + 10_000) - nowTick) / 1000));
 
     return (
@@ -833,6 +954,22 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
     const isDraw = room.winnerId === "draw";
     const autoCloseAt = finishedCloseAtRef.current ?? (nowTick + 60_000);
     const autoCloseRem = Math.max(0, Math.ceil((autoCloseAt - nowTick) / 1000));
+
+    if (!finalResultVerified) {
+      return (
+        <div className="mx-auto max-w-md rounded-3xl border-2 border-primary/40 bg-card p-8 shadow-2xl space-y-4 text-center animate-pop-in">
+          <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-primary/15 text-primary">
+            <Loader2 className="h-8 w-8 animate-spin" />
+          </div>
+          <h2 className="font-display text-xl sm:text-2xl font-extrabold">
+            Apurando Placar Oficial...
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            Sincronizando as últimas jogadas entre os dois aparelhos para garantir o resultado justo.
+          </p>
+        </div>
+      );
+    }
 
     return (
       <div className="mx-auto max-w-2xl rounded-3xl border-2 bg-card p-6 sm:p-8 shadow-2xl space-y-6 animate-pop-in">
@@ -969,9 +1106,10 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
     const isMyTurn = mState.currentTurnPlayerId === myId;
     const activeQ = mState.activeQuestion;
     const isQActive = Boolean(activeQ && !activeQ.answered);
+    const serverNowMinado = getX1ServerNow();
     const qSecsLeft = activeQ
       ? activeQ.expiresAtServerMs
-        ? Math.max(0, Math.ceil((activeQ.expiresAtServerMs - getX1ServerNow(nowTick)) / 1000))
+        ? Math.max(0, Math.ceil((activeQ.expiresAtServerMs - serverNowMinado) / 1000))
         : Math.max(0, Math.ceil((activeQ.expiresAt - nowTick) / 1000))
       : 0;
     const turnStartedAt = mState.turnStartedAt || room.startedAt || room.createdAt;
@@ -983,7 +1121,7 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
             Math.ceil(
               (turnStartedAtServerMs +
                 X1_MINADO_TURN_SELECT_TIMEOUT_SEC * 1000 -
-                getX1ServerNow(nowTick)) /
+                serverNowMinado) /
                 1000,
             ),
           )
@@ -1181,6 +1319,7 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
               }
 
               const isFlipping = flippingCardId === card.id;
+              const isOppActiveCard = Boolean(isQActive && !isMyTurn && activeQ?.cardId === card.id);
               return (
                 <button
                   key={card.id}
@@ -1190,15 +1329,28 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
                   className={`${cardSizeClass} border-2 flex flex-col items-center justify-center text-center transition-all ${
                     isFlipping
                       ? "animate-card-flip border-primary bg-primary/20 shadow-lg"
-                      : isMyTurn && !isQActive
-                        ? "border-primary/50 bg-gradient-to-br from-secondary/80 to-card hover:border-primary hover:scale-[1.03] hover:shadow-lg cursor-pointer"
-                        : "border-border bg-secondary/30 opacity-70 cursor-not-allowed"
+                      : isOppActiveCard
+                        ? "border-amber-400 bg-amber-500/20 text-amber-500 animate-pulse shadow-md ring-2 ring-amber-400/50 cursor-wait"
+                        : isMyTurn && !isQActive
+                          ? "border-primary/50 bg-gradient-to-br from-secondary/80 to-card hover:border-primary hover:scale-[1.03] hover:shadow-lg cursor-pointer"
+                          : "border-border bg-secondary/30 opacity-70 cursor-not-allowed"
                   }`}
                 >
-                  <HelpCircle className={gridSize === 8 ? "h-4 w-4 text-primary/70" : "h-5 w-5 sm:h-6 sm:w-6 text-primary/70"} />
-                  <span className="text-[9px] sm:text-[10px] font-bold text-muted-foreground mt-0.5">
-                    {card.label ?? `#${idx + 1}`}
-                  </span>
+                  {isOppActiveCard ? (
+                    <>
+                      <Clock className={gridSize === 8 ? "h-4 w-4 text-amber-500" : "h-5 w-5 sm:h-6 sm:w-6 text-amber-500"} />
+                      <span className="text-[9px] sm:text-[10px] font-black text-amber-600 dark:text-amber-400 mt-0.5">
+                        {card.label ?? `#${idx + 1}`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <HelpCircle className={gridSize === 8 ? "h-4 w-4 text-primary/70" : "h-5 w-5 sm:h-6 sm:w-6 text-primary/70"} />
+                      <span className="text-[9px] sm:text-[10px] font-bold text-muted-foreground mt-0.5">
+                        {card.label ?? `#${idx + 1}`}
+                      </span>
+                    </>
+                  )}
                 </button>
               );
             })}
@@ -1441,21 +1593,64 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
         </div>
       )}
 
-      {/* Barra de Progresso Comparativo */}
-      <div className="rounded-2xl border bg-secondary/20 p-3 space-y-2">
+      {/* Barra de Disputa Ao Vivo + Progresso Comparativo */}
+      <div className="rounded-2xl border bg-secondary/20 p-3 space-y-2.5">
         <div className="flex items-center justify-between text-xs font-bold">
-          <span className="text-primary font-display">
-            Você: Questão {Math.min(totalQ, myQuestionIdx + 1)} de {totalQ}
+          <span className="text-sky-500 font-display">
+            🔵 {room.host.nick}:{" "}
+            {(room.host.currentQuestionIdx ?? 0) >= totalQ
+              ? `Concluído (${totalQ}/${totalQ})`
+              : `Q${Math.min(totalQ, (room.host.currentQuestionIdx ?? 0) + 1)}/${totalQ}`}
           </span>
-          <span className="text-muted-foreground">
-            Oponente: Questão {Math.min(totalQ, oppQIdx + 1)} de {totalQ}
+          <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-extrabold">
+            Disputa ao Vivo
+          </span>
+          <span className="text-red-500 font-display">
+            🔴 {room.guest?.nick ?? "Oponente"}:{" "}
+            {(room.guest?.currentQuestionIdx ?? 0) >= totalQ
+              ? `Concluído (${totalQ}/${totalQ})`
+              : `Q${Math.min(totalQ, (room.guest?.currentQuestionIdx ?? 0) + 1)}/${totalQ}`}
           </span>
         </div>
-        <div className="h-2.5 w-full rounded-full bg-muted overflow-hidden flex">
+
+        {/* Cabo de Guerra de Pontuação (Azul vs Vermelho) */}
+        <div className="relative h-3 w-full rounded-full bg-muted overflow-hidden flex border border-border/60">
           <div
-            className="h-full bg-primary transition-all duration-200"
-            style={{ width: `${Math.min(100, ((myQuestionIdx + 1) / totalQ) * 100)}%` }}
+            className="h-full bg-gradient-to-r from-sky-600 to-cyan-400 transition-[width] duration-200"
+            style={{ width: `${room.blueShare}%` }}
           />
+          <div
+            className="h-full bg-gradient-to-l from-red-600 to-orange-400 transition-[width] duration-200"
+            style={{ width: `${redShare}%` }}
+          />
+        </div>
+
+        {/* Progresso individual lado a lado */}
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <div className="flex justify-between text-[10px] font-bold text-muted-foreground">
+              <span>Você</span>
+              <span>{Math.min(totalQ, myQuestionIdx)}/{totalQ}</span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full bg-primary transition-all duration-200"
+                style={{ width: `${Math.min(100, (myQuestionIdx / totalQ) * 100)}%` }}
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <div className="flex justify-between text-[10px] font-bold text-muted-foreground">
+              <span>{opponent?.nick ?? "Oponente"}</span>
+              <span>{Math.min(totalQ, oppQIdx)}/{totalQ}</span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full bg-amber-500 transition-all duration-200"
+                style={{ width: `${Math.min(100, (oppQIdx / totalQ) * 100)}%` }}
+              />
+            </div>
+          </div>
         </div>
       </div>
 

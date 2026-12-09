@@ -164,10 +164,11 @@ export type OfficialTimeSampleInput =
  */
 export async function syncOfficialClock(
   fetcher: () => Promise<OfficialTimeSampleInput>,
-  options?: { force?: boolean; ttlMs?: number },
+  options?: { force?: boolean; ttlMs?: number; samples?: number },
 ): Promise<number | null> {
   const force = Boolean(options?.force);
   const ttlMs = Math.max(0, options?.ttlMs ?? DEFAULT_CLOCK_SYNC_TTL_MS);
+  const sampleCount = Math.max(1, Math.min(4, Math.floor(options?.samples ?? 1)));
   const perfNow = getMonotonicMs();
   const cachedUtc = getCalibratedServerUtcMs();
 
@@ -181,28 +182,46 @@ export async function syncOfficialClock(
 
   const runPromise: Promise<number | null> = (async () => {
     try {
-      const p0 = getMonotonicMs();
-      const raw = await fetcher();
-      const p1 = getMonotonicMs();
+      let bestSample: { serverMs: number; rttMs: number; capturedAtPerfMs: number } | null = null;
+      for (let i = 0; i < sampleCount; i++) {
+        const p0 = getMonotonicMs();
+        const raw = await fetcher();
+        const p1 = getMonotonicMs();
 
-      if (raw === null || raw === undefined) return null;
+        if (raw === null || raw === undefined) continue;
 
-      let timeVal: string | number | null | undefined;
-      let explicitRtt: number | undefined;
+        let timeVal: string | number | null | undefined;
+        let explicitRtt: number | undefined;
 
-      if (typeof raw === "object") {
-        timeVal = raw.time;
-        explicitRtt = raw.rttMs;
-      } else {
-        timeVal = raw;
+        if (typeof raw === "object") {
+          timeVal = raw.time;
+          explicitRtt = raw.rttMs;
+        } else {
+          timeVal = raw;
+        }
+
+        if (timeVal === null || timeVal === undefined || timeVal === "") continue;
+
+        const serverMs = typeof timeVal === "number" ? timeVal : Date.parse(timeVal);
+        if (!Number.isFinite(serverMs)) continue;
+
+        const measuredRtt =
+          typeof explicitRtt === "number" && Number.isFinite(explicitRtt) && explicitRtt >= 0
+            ? explicitRtt
+            : Math.max(0, p1 - p0);
+
+        if (!bestSample || measuredRtt < bestSample.rttMs) {
+          bestSample = { serverMs, rttMs: measuredRtt, capturedAtPerfMs: p1 };
+        }
+        // Se a 1ª amostra já teve RTT excelente (< 120ms), não gasta chamadas extras
+        if (measuredRtt < 120) break;
       }
 
-      if (timeVal === null || timeVal === undefined || timeVal === "") return null;
+      if (!bestSample) return null;
 
-      const serverMs = typeof timeVal === "number" ? timeVal : Date.parse(timeVal);
-      if (!Number.isFinite(serverMs)) return null;
-
-      return setOfficialClockSample(serverMs, explicitRtt ?? Math.max(0, p1 - p0));
+      // Avança a amostra vencedora pelo tempo monotônico decorrido desde sua captura
+      const ageSinceCaptureMs = Math.max(0, getMonotonicMs() - bestSample.capturedAtPerfMs);
+      return setOfficialClockSample(bestSample.serverMs + ageSinceCaptureMs, bestSample.rttMs);
     } catch {
       return null;
     }

@@ -42,11 +42,11 @@ import {
   closeX1Room,
   cancelAllWaitingRoomsForHost,
   cancelWaitingX1Room,
-  confirmX1HostReady,
   createX1Room,
   dismissX1Invite,
   getX1LobbySnapshot,
   getX1Room,
+  getX1ServerNow,
   heartbeatOnlinePlayer,
   joinX1Room,
   joinX1RoomAsync,
@@ -78,8 +78,11 @@ export function X1ArenaDialog({
   const profile = auth.profile;
 
   const [tab, setTab] = useState<LobbyTab>("online");
+  const isAdminBypass = isAdminOrTestAccount(profile, auth.isAdmin);
   const allowedX1Games = sanitizeX1AvailableGames(auth.adminConfig.x1AvailableGames).filter(
-    (id) => auth.adminConfig.enabledGames[id] !== false,
+    (id) =>
+      auth.adminConfig.enabledGames[id] !== false &&
+      (isAdminBypass || !auth.adminConfig.adminOnlyGames?.[id]),
   );
   const [selectedGame, setSelectedGame] = useState<GameId>(allowedX1Games[0] ?? "rpg");
   const [waitingRoomCode, setWaitingRoomCode] = useState<string | null>(null);
@@ -93,7 +96,6 @@ export function X1ArenaDialog({
   const [tick, setTick] = useState(0);
 
   const enabledGameIds = ALL_GAME_IDS.filter((id) => auth.adminConfig.enabledGames[id]);
-  const isAdminBypass = isAdminOrTestAccount(profile, auth.isAdmin);
   const rawArenaClosed =
     auth.adminConfig.x1Enabled === false || Boolean(auth.adminConfig.x1ArenaClosed);
   const isArenaDisabledByAdmin = !isAdminBypass && rawArenaClosed;
@@ -195,8 +197,10 @@ export function X1ArenaDialog({
       setWaitingRoomCode(null);
       return;
     }
-    const expiresAt = room.expiresAt ?? (room.createdAt + 120_000);
-    if (Date.now() >= expiresAt && room.status === "waiting") {
+    const expired = room.expiresAtServerMs
+      ? getX1ServerNow() >= room.expiresAtServerMs
+      : Date.now() >= (room.expiresAt ?? (room.createdAt + 120_000));
+    if (expired && room.status === "waiting") {
       if (profile) cancelWaitingX1Room(waitingRoomCode, profile.id);
       waitingRoomCodeRef.current = null;
       setWaitingRoomCode(null);
@@ -207,9 +211,7 @@ export function X1ArenaDialog({
       matchStartedRef.current = true;
       waitingRoomCodeRef.current = null;
       setWaitingRoomCode(null);
-      if (room.status === "countdown" && !room.hostReady) {
-        void confirmX1HostReady(room.code);
-      }
+      // Handshake `confirmX1HostReady` é disparado de forma única dentro do X1MatchOverlay
       onOpenChange(false);
       onStartX1Match(room);
     }
@@ -425,6 +427,8 @@ export function X1ArenaDialog({
           nick: profile.nick,
           school: profile.school,
           level: profile.level,
+          age: profile.birthdate ? ageFrom(profile.birthdate) : myStage.minAge,
+          stage: myStage.id,
           avatar: profile.avatar,
         },
       });
@@ -564,10 +568,11 @@ export function X1ArenaDialog({
                 </Button>
               </div>
 
-              {/* Temporizador regressivo de expiração da sala (2 minutos) */}
+              {/* Temporizador regressivo de expiração da sala (2 minutos, sincronizado em UTC) */}
               {(() => {
-                const exp = waitingRoom.expiresAt ?? (waitingRoom.createdAt + 120_000);
-                const rem = Math.max(0, Math.ceil((exp - Date.now()) / 1000));
+                const rem = waitingRoom.expiresAtServerMs
+                  ? Math.max(0, Math.ceil((waitingRoom.expiresAtServerMs - getX1ServerNow()) / 1000))
+                  : Math.max(0, Math.ceil(((waitingRoom.expiresAt ?? (waitingRoom.createdAt + 120_000)) - Date.now()) / 1000));
                 const m = Math.floor(rem / 60);
                 const s = String(rem % 60).padStart(2, "0");
                 return (
@@ -767,8 +772,9 @@ export function X1ArenaDialog({
                   ) : (
                     <div className="space-y-2">
                       {visibleOpenRooms.map((r) => {
-                        const roomExpiresAt = r.expiresAt ?? (r.createdAt + 120_000);
-                        const roomSecs = Math.max(0, Math.ceil((roomExpiresAt - Date.now()) / 1000));
+                        const roomSecs = r.expiresAtServerMs
+                          ? Math.max(0, Math.ceil((r.expiresAtServerMs - getX1ServerNow()) / 1000))
+                          : Math.max(0, Math.ceil(((r.expiresAt ?? (r.createdAt + 120_000)) - Date.now()) / 1000));
                         return (
                           <div
                             key={r.code}

@@ -395,8 +395,10 @@ function Index() {
   // Keep logged-in student visible in the online players list across the platform
   useEffect(() => {
     if (!auth.profile) return;
-    // Enquanto o aluno está jogando uma partida solo (fora do menu e sem sala X1), não sobrecarrega com sync de lobby X1
-    if (view !== "menu" && !activeX1Room?.code && !x1Open) return;
+    // Durante partida X1 ativa (activeX1Room) ou partida solo fora do menu, NÃO gera tráfego de lobby
+    // para evitar re-upload do LobbySnapshot inteiro a cada 8s competindo com o canal da sala X1.
+    if (activeX1Room?.code) return;
+    if (view !== "menu" && !x1Open) return;
 
     const p = auth.profile;
     const pulse = () => {
@@ -408,16 +410,13 @@ function Index() {
         school: p.school,
         level: p.level,
         stage: stageForPlayer(p.school, null, new Date(), p.ageStage, p.grade).id,
-        inRoomCode: activeX1Room?.code ?? null,
+        inRoomCode: null,
         lastActiveAt: getLocalUserLastActiveAt(),
       });
-      // Evita polling redundante com o X1MatchOverlay durante partida ativa
-      if (!activeX1Room?.code) {
-        void syncX1WithPlayFabCloud(null);
-      }
+      void syncX1WithPlayFabCloud(null);
     };
     pulse();
-    const id = window.setInterval(pulse, activeX1Room?.code ? 5000 : 10000);
+    const id = window.setInterval(pulse, 10000);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.profile?.id, activeX1Room?.code, view, x1Open]);
@@ -488,7 +487,7 @@ function Index() {
               auth.adminConfig.x1OpenHour ?? 7,
               auth.adminConfig.x1CloseHour ?? 19,
             )));
-      if (view !== "menu" || isArenaClosed || activeX1Room || !canUseX1Now) {
+      if (view !== "menu" || x1Open || isArenaClosed || activeX1Room || !canUseX1Now) {
         if (incomingInviteRef.current) setIncomingInvite(null);
         return;
       }
@@ -540,6 +539,7 @@ function Index() {
     auth.adminConfig.x1CloseHour,
     activeX1Room,
     view,
+    x1Open,
     showRejectNotice,
   ]);
 
@@ -813,10 +813,13 @@ function Index() {
         >
           <X1MatchOverlay
             initialRoom={activeX1Room}
-            onExitX1={(returnToArena) => {
+            onExitX1={(returnToArena, notice) => {
               setActiveX1Room(null);
               setView("menu");
               refreshLocal();
+              if (notice) {
+                showRejectNotice(notice);
+              }
               if (returnToArena) {
                 setX1Open(true);
               }
@@ -969,6 +972,13 @@ function Index() {
                     acceptingInviteRef.current = true;
                     setAcceptingInvite(true);
                     try {
+                      const guestStage = stageForPlayer(
+                        auth.profile.school,
+                        null,
+                        getAuthoritativeNow(),
+                        auth.profile.ageStage,
+                        auth.profile.grade,
+                      );
                       const res = await joinX1RoomAsync({
                         code: inviteSnapshot.roomCode,
                         guest: {
@@ -976,6 +986,7 @@ function Index() {
                           nick: auth.profile.nick,
                           school: auth.profile.school,
                           level: auth.profile.level,
+                          stage: guestStage.id,
                           avatar: auth.profile.avatar,
                         },
                       });

@@ -34,7 +34,7 @@ import {
   isPlayFabConfigured,
   loadStoredSession,
 } from "./playfab.ts";
-import { isAdminOrTestAccount, type AgeStageId } from "./player-profile.ts";
+import { isAdminOrTestAccount, X1_MIN_LEVEL, type AgeStageId } from "./player-profile.ts";
 import { type Shape } from "./shapes-content.ts";
 import {
   GENERAL_SHAPES,
@@ -64,7 +64,7 @@ export const X1_POST_MATCH_AUTOCLOSE_MS = 60_000; // Sala fechada e apagada em 1
 export const X1_COUNTDOWN_DURATION_SEC = 10; // 10 segundos de contagem regressiva sincronizada
 export const X1_MINADO_TURN_SELECT_TIMEOUT_SEC = 25; // 25s para escolher uma carta no Campo Minado 1v1
 export const X1_VICTORY_BONUS_XP = 25;
-export const X1_PARTICIPATION_BONUS_XP = 20;
+export const X1_PARTICIPATION_BONUS_XP = 10;
 
 export type X1RoomStatus = "waiting" | "countdown" | "playing" | "finished" | "cancelled";
 
@@ -115,6 +115,7 @@ export interface X1ChallengeInvite {
   toNick?: string;
   gameId: GameId;
   createdAt: number;
+  createdAtServerMs?: number;
   status?: "pending" | "accepted" | "rejected";
   rejectedByNick?: string;
 }
@@ -337,7 +338,7 @@ export function saveX1MatchHistory(entries: X1MatchLogEntry[]): void {
 }
 
 function stampX1RoomFinishedTimestamps(room: X1Room, now = Date.now()): void {
-  const serverNow = getX1ServerNow(now);
+  const serverNow = getX1ServerNow();
   room.finishedAt = room.finishedAt ?? now;
   room.finishedAtServerMs = room.finishedAtServerMs ?? serverNow;
   room.autoCloseAt = room.autoCloseAt ?? (room.finishedAt + X1_POST_MATCH_AUTOCLOSE_MS);
@@ -536,7 +537,10 @@ export function generateDeterministicRobotClashQuestion(
     const exprB = op === "−" ? Math.min(a, b) : b;
     const real = op === "+" ? exprA + exprB : op === "−" ? exprA - exprB : exprA * exprB;
     const isTrue = nextRnd() < 0.5;
-    const shown = isTrue ? real : real + rand([-4, -3, -2, -1, 1, 2, 3, 4]);
+    let shown = isTrue ? real : real + rand([-4, -3, -2, -1, 1, 2, 3, 4]);
+    if (!isTrue && shown < 0) {
+      shown = real + rand([1, 2, 3, 4]);
+    }
     return {
       text: `${exprA} ${op} ${exprB} = ${shown}`,
       answer: shown === real,
@@ -612,7 +616,7 @@ export function generateDeterministicQuestionList(
       const mult = rand([1, 2, 3, 4] as const);
       const add = 1 + ri(15);
       const isAdd = nextRnd() < 0.65;
-      const total = isAdd ? mult * x + add : mult * x + add;
+      const total = mult * x + add;
       const expr =
         mult === 1
           ? isAdd
@@ -940,7 +944,7 @@ export function applyX1RobotBattleAnswer(args: {
         role: args.role,
         seq,
         isCorrect: args.isCorrect,
-        serverTs: getX1ServerNow(now),
+        serverTs: getX1ServerNow(),
       },
     ];
   }
@@ -1144,11 +1148,21 @@ let lastMonotonicServerNowMs = 0;
 let cachedRawStoreJson: string | null = null;
 let cachedParsedStore: Partial<X1LobbyStore> | null = null;
 
-/** Retorna o instante atual estimado no relógio oficial UTC do PlayFab (monotônico quando sem parâmetro). */
+/**
+ * Retorna o instante atual estimado no relógio oficial UTC do PlayFab.
+ * - Sem parâmetro: usa `getOfficialNowMs()` (já monotônico via `performance.now()` quando calibrado
+ *   e atualizado imediatamente após cada `GetTime`, evitando congelamento caso o relógio local estivesse adiantado).
+ * - Com `localNow`: converte um timestamp local explícito aplicando o offset atual (útil em testes determinísticos).
+ */
 export function getX1ServerNow(localNow?: number): number {
   const offset = getOfficialClockOffsetMs();
   if (typeof localNow === "number") {
     return localNow + offset;
+  }
+  if (hasOfficialClockSync()) {
+    const calibrated = getOfficialNowMs();
+    lastMonotonicServerNowMs = calibrated;
+    return calibrated;
   }
   const candidate = getOfficialNowMs();
   if (candidate > lastMonotonicServerNowMs) {
@@ -1171,20 +1185,27 @@ export function __setX1ServerClockOffsetForTests(offsetMs: number | null): void 
   lastMonotonicServerNowMs = 0;
 }
 
+let lastPlayFabAttemptRttMs = 0;
+
 /**
  * Calibra a diferença de relógio entre o dispositivo e o servidor PlayFab (`Client/GetTime`)
- * via serviço único de relógio oficial, compensando metade do RTT.
+ * via serviço único de relógio oficial, compensando metade do RTT da tentativa HTTP bem-sucedida
+ * (excluindo eventuais atrasos de backoff HTTP 429).
  */
-export async function syncX1ServerClockOffset(force = false): Promise<number> {
+export async function syncX1ServerClockOffset(force = false, samples?: number): Promise<number> {
   if (typeof window === "undefined" || !isPlayFabConfigured()) return getOfficialClockOffsetMs();
   await syncOfficialClock(
     async () => {
       const data = await callPlayFabSharedGroup("GetTime", {});
       const timeStr = (data as { Time?: string } | null)?.Time;
-      return timeStr ?? null;
+      if (!timeStr) return null;
+      return { time: timeStr, rttMs: lastPlayFabAttemptRttMs };
     },
-    { force, ttlMs: 3 * 60_000 },
+    { force, ttlMs: 3 * 60_000, samples: samples ?? (force ? 2 : 1) },
   );
+  if (hasOfficialClockSync()) {
+    lastMonotonicServerNowMs = getOfficialNowMs();
+  }
   return getOfficialClockOffsetMs();
 }
 
@@ -1265,11 +1286,15 @@ function mergeRpgSides(
 
   if (eventMap.size > 0) {
     const sortedEvents = Array.from(eventMap.values()).sort((a, b) => {
+      const aTs = typeof a.serverTs === "number" && a.serverTs > 0 ? a.serverTs : 0;
+      const bTs = typeof b.serverTs === "number" && b.serverTs > 0 ? b.serverTs : 0;
+      if (aTs > 0 && bTs > 0 && aTs !== bTs) return aTs - bTs;
       if (a.seq !== b.seq) return a.seq - b.seq;
-      const aTs = a.serverTs ?? 0;
-      const bTs = b.serverTs ?? 0;
-      if (aTs !== bTs) return aTs - bTs;
-      if (a.role !== b.role) return a.role === "host" ? -1 : 1;
+      if (a.role !== b.role) {
+        // Desempate determinístico neutro baseado na seed da sala + sequência (não favorece sempre o host)
+        const hostFirst = ((Math.abs(Math.floor(base.seed || 0)) + a.seq) & 1) === 0;
+        return a.role === "host" ? (hostFirst ? -1 : 1) : (hostFirst ? 1 : -1);
+      }
       return a.id.localeCompare(b.id);
     });
 
@@ -1509,6 +1534,13 @@ function mergeMinadoSides(
 
 export function canonicalizeRoomForSyncComparison(room: X1Room): string {
   const norm: X1Room = structuredClone(room);
+  norm.revision = 0;
+  norm.host.lastSeenAt = 0;
+  norm.host.updatedAt = 0;
+  if (norm.guest) {
+    norm.guest.lastSeenAt = 0;
+    norm.guest.updatedAt = 0;
+  }
   if (norm.countdownEndsAtServerMs) {
     norm.countdownEndsAt = norm.countdownEndsAtServerMs;
   }
@@ -1689,9 +1721,10 @@ export function mergeX1RoomStates(local: X1Room | undefined, remote: X1Room, now
   }
 
   // Sincronização exata de countdownEndsAtServerMs e startedAtServerMs (sem drift nem reinício!)
+  // Em colisão rara Host vs fallback do Guest, usa Math.max para não encurtar bruscamente a contagem de nenhum jogador.
   const canonicalCountdownServerMs =
     local.countdownEndsAtServerMs && remote.countdownEndsAtServerMs
-      ? Math.min(local.countdownEndsAtServerMs, remote.countdownEndsAtServerMs)
+      ? Math.max(local.countdownEndsAtServerMs, remote.countdownEndsAtServerMs)
       : (local.countdownEndsAtServerMs ?? remote.countdownEndsAtServerMs ?? null);
   if (canonicalCountdownServerMs) {
     base.countdownEndsAtServerMs = canonicalCountdownServerMs;
@@ -1724,7 +1757,8 @@ export function mergeX1RoomStates(local: X1Room | undefined, remote: X1Room, now
   return base;
 }
 
-function loadStore(): X1LobbyStore {
+function loadStore(options?: { skipAutoStart?: boolean }): X1LobbyStore {
+  const skipAutoStart = Boolean(options?.skipAutoStart);
   const empty: X1LobbyStore = {
     players: {},
     rooms: {},
@@ -1735,9 +1769,12 @@ function loadStore(): X1LobbyStore {
   if (typeof window === "undefined") {
     // Em ambiente Node (testes), também aplica limpeza de expiração e salas deletadas
     const now = Date.now();
+    const serverNow = getX1ServerNow();
     const deletedRooms: Record<string, number> = {};
     for (const [c, ts] of Object.entries(memoryStoreFallback.deletedRooms ?? {})) {
-      if (now - ts < 15 * 60_000) deletedRooms[c] = ts;
+      if (Math.abs(serverNow - ts) < 15 * 60_000 || Math.abs(now - ts) < 15 * 60_000) {
+        deletedRooms[c] = ts;
+      }
     }
     const rooms: Record<string, X1Room> = {};
     for (const [code, r] of Object.entries(memoryStoreFallback.rooms ?? {})) {
@@ -1745,9 +1782,9 @@ function loadStore(): X1LobbyStore {
       const expiresAt = r.expiresAt ?? r.createdAt + X1_ROOM_EXPIRATION_MS;
       if (r.status === "waiting" && now >= expiresAt) continue;
       if (r.status === "finished" && r.autoCloseAt && now >= r.autoCloseAt) continue;
-      if (r.status === "countdown" && r.hostReady !== false) {
+      if (!skipAutoStart && r.status === "countdown" && r.hostReady !== false) {
         const countdownDone = r.countdownEndsAtServerMs
-          ? getX1ServerNow(now) >= r.countdownEndsAtServerMs
+          ? serverNow >= r.countdownEndsAtServerMs
           : Boolean(r.countdownEndsAt && now >= r.countdownEndsAt);
         if (countdownDone) {
           r.status = "playing";
@@ -1756,6 +1793,10 @@ function loadStore(): X1LobbyStore {
             r.startedAt = r.startedAt ?? serverMsToLocalMs(r.startedAtServerMs);
           } else {
             r.startedAt = r.startedAt ?? now;
+          }
+          if (r.minadoState && r.startedAtServerMs) {
+            r.minadoState.turnStartedAtServerMs = r.minadoState.turnStartedAtServerMs ?? r.startedAtServerMs;
+            r.minadoState.turnStartedAt = r.minadoState.turnStartedAt || r.startedAt || now;
           }
           r.revision = (r.revision ?? 1) + 1;
         }
@@ -1783,7 +1824,7 @@ function loadStore(): X1LobbyStore {
       cachedParsedStore = structuredClone(parsed);
     }
     const now = Date.now();
-    const serverNow = getX1ServerNow(now);
+    const serverNow = getX1ServerNow();
 
     // Retain players up to 10 minutes (matching PRESENCE_IDLE_MAX_AGE_MS), usando receivedAt quando disponível
     const players: Record<string, X1OnlinePlayer> = {};
@@ -1792,10 +1833,11 @@ function loadStore(): X1LobbyStore {
       if (now - observedAt <= 10 * 60_000) players[id] = p;
     }
 
-    // Retain deleted room tombstones up to 15 minutes so PlayFab never resurrects cancelled rooms
+    // Retain deleted room tombstones up to 15 minutes (usa relógio oficial UTC para imunidade a clock skew)
     const deletedRooms: Record<string, number> = {};
     for (const [code, deletedAt] of Object.entries(parsed.deletedRooms ?? {})) {
-      if (now - deletedAt < 15 * 60_000) {
+      const ageMs = serverNow - deletedAt;
+      if (ageMs >= -5 * 60_000 && ageMs < 15 * 60_000) {
         deletedRooms[code] = deletedAt;
       }
     }
@@ -1804,7 +1846,7 @@ function loadStore(): X1LobbyStore {
     for (const [code, r] of Object.entries(parsed.rooms ?? {})) {
       // 0. Ignora salas canceladas ou registradas no tombstone de exclusão explícita
       if (deletedRooms[code] || r.status === "cancelled") {
-        deletedRooms[code] = deletedRooms[code] ?? now;
+        deletedRooms[code] = deletedRooms[code] ?? serverNow;
         continue;
       }
       // 1. Oculta salas de espera expiradas usando relógio do servidor sem gravar tombstone global
@@ -1827,7 +1869,7 @@ function loadStore(): X1LobbyStore {
         : now - r.createdAt;
       if (ageFromCreation < 15 * 60_000) {
         // Transição automática da contagem regressiva para jogo ativo (respeitando handshake e relógio UTC)
-        if (r.status === "countdown" && r.hostReady !== false) {
+        if (!skipAutoStart && r.status === "countdown" && r.hostReady !== false) {
           const countdownDone = r.countdownEndsAtServerMs
             ? serverNow >= r.countdownEndsAtServerMs
             : Boolean(r.countdownEndsAt && now >= r.countdownEndsAt);
@@ -1839,6 +1881,11 @@ function loadStore(): X1LobbyStore {
             } else {
               r.startedAt = r.startedAt ?? now;
             }
+            if (r.minadoState && r.startedAtServerMs) {
+              r.minadoState.turnStartedAtServerMs =
+                r.minadoState.turnStartedAtServerMs ?? r.startedAtServerMs;
+              r.minadoState.turnStartedAt = r.minadoState.turnStartedAt || r.startedAt || now;
+            }
             r.revision = (r.revision ?? 1) + 1;
           }
         }
@@ -1846,12 +1893,17 @@ function loadStore(): X1LobbyStore {
       }
     }
 
-    const invites = (parsed.invites ?? []).filter(
-      (inv) =>
-        now - inv.createdAt < 120_000 &&
+    const invites = (parsed.invites ?? []).filter((inv) => {
+      const invAgeMs = inv.createdAtServerMs
+        ? serverNow - inv.createdAtServerMs
+        : now - inv.createdAt;
+      return (
+        invAgeMs >= -60_000 &&
+        invAgeMs < 120_000 &&
         !deletedRooms[inv.roomCode] &&
-        (rooms[inv.roomCode]?.status === "waiting" || inv.status === "rejected"),
-    );
+        (rooms[inv.roomCode]?.status === "waiting" || inv.status === "rejected")
+      );
+    });
 
     return { players, rooms, deletedRooms, invites, updatedAt: parsed.updatedAt ?? now };
   } catch {
@@ -1922,6 +1974,12 @@ function hydrateRemoteRoomWithSideStates(
 
       if (snap.role === "host") {
         if (snap.side.playerId !== room.host.playerId) return;
+        // No Campo Minado, a chave Room é autoritativa sobre pontos/erros/turnos (pois timeouts podem penalizar o oponente);
+        // side-states atualizam apenas presença (lastSeenAt) para nunca reverter penalidades.
+        if (room.gameId === "minado") {
+          room.host.lastSeenAt = Math.max(room.host.lastSeenAt ?? 0, snap.side.lastSeenAt ?? 0) || undefined;
+          return;
+        }
         const curProg = (room.host.correct + room.host.wrong) * 1000 + (room.host.currentQuestionIdx ?? 0);
         const snapProg = (snap.side.correct + snap.side.wrong) * 1000 + (snap.side.currentQuestionIdx ?? 0);
         if (
@@ -1941,6 +1999,10 @@ function hydrateRemoteRoomWithSideStates(
         }
       } else if (snap.role === "guest" && room.guest) {
         if (snap.side.playerId !== room.guest.playerId) return;
+        if (room.gameId === "minado") {
+          room.guest.lastSeenAt = Math.max(room.guest.lastSeenAt ?? 0, snap.side.lastSeenAt ?? 0) || undefined;
+          return;
+        }
         const curProg = (room.guest.correct + room.guest.wrong) * 1000 + (room.guest.currentQuestionIdx ?? 0);
         const snapProg = (snap.side.correct + snap.side.wrong) * 1000 + (snap.side.currentQuestionIdx ?? 0);
         if (
@@ -2031,6 +2093,10 @@ async function callPlayFabSharedGroup(
         : MAX_RATE_LIMIT_RETRIES + 1;
     let res: Response | null = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const t0 =
+        typeof performance !== "undefined" && typeof performance.now === "function"
+          ? performance.now()
+          : Date.now();
       res = await fetch(url, {
         method: "POST",
         keepalive,
@@ -2040,6 +2106,11 @@ async function callPlayFabSharedGroup(
         },
         body: payloadStr,
       });
+      const t1 =
+        typeof performance !== "undefined" && typeof performance.now === "function"
+          ? performance.now()
+          : Date.now();
+      lastPlayFabAttemptRttMs = Math.max(0, t1 - t0);
       if (!keepalive && res.status === 429 && attempt + 1 < maxAttempts) {
         await waitRateLimitDelay(
           computeRateLimitBackoffMs(attempt, getResponseHeaderSafe(res, "Retry-After")),
@@ -2165,10 +2236,17 @@ async function runSyncX1WithPlayFabCloud(activeRoomCode?: string | null): Promis
             storeAfterRoom.rooms[cleanCode] = merged;
             roomChanged = true;
           }
+          // Durante "playing" em modalidades que usam chaves isoladas (HostState/GuestState),
+          // evita sobrescrever a chave Room inteira a cada ciclo de polling (evita HTTP 429 e race condition);
+          // Room só é reescrita em transições de fase (waiting/countdown/finished) ou no Campo Minado.
+          const isSideStateOnlyPlayingDiff =
+            merged.status === "playing" &&
+            remoteRoom.status === "playing" &&
+            merged.gameId !== "minado";
           if (
             localRoom &&
-            ((localRoom.revision ?? 1) > (remoteRoom.revision ?? 1) ||
-              canonicalizeRoomForSyncComparison(merged) !== canonicalizeRoomForSyncComparison(remoteRoom))
+            !isSideStateOnlyPlayingDiff &&
+            canonicalizeRoomForSyncComparison(merged) !== canonicalizeRoomForSyncComparison(remoteRoom)
           ) {
             shouldPushMergedBack = true;
             roomToPush = merged;
@@ -2198,15 +2276,15 @@ async function runSyncX1WithPlayFabCloud(activeRoomCode?: string | null): Promis
     }
   }
 
-  // Durante partida ativa ("playing") ou contagem ("countdown"), evita trafegar o LobbySnapshot global em alta frequência
-  const nowCheck = Date.now();
+  // Durante partida ativa ("playing") ou contagem ("countdown"), NUNCA trafega o LobbySnapshot global
+  // para não competir com o canal da sala nem causar HTTP 429 na conta compartilhada.
   if (
     activeRoomCode &&
-    (activeRoomStatus === "playing" || activeRoomStatus === "countdown") &&
-    nowCheck - lastLobbyCloudSyncAt < 8_000
+    (activeRoomStatus === "playing" || activeRoomStatus === "countdown")
   ) {
     return;
   }
+  const nowCheck = Date.now();
   lastLobbyCloudSyncAt = nowCheck;
 
   // 2. Sincroniza o Lobby SharedGroup geral
@@ -2230,9 +2308,10 @@ async function runSyncX1WithPlayFabCloud(activeRoomCode?: string | null): Promis
         ? Date.parse(remoteLobby.Data.LobbySnapshot.LastUpdated)
         : NaN;
 
-      // Mescla tombstones de salas canceladas/deletadas para nunca ressuscitá-las
+      // Mescla tombstones de salas canceladas/deletadas (usando relógio UTC do servidor) para nunca ressuscitá-las
       for (const [delCode, delAt] of Object.entries(remoteStore.deletedRooms ?? {})) {
-        if (now - delAt < 15 * 60_000) {
+        const delAge = serverNow - delAt;
+        if (delAge >= -5 * 60_000 && delAge < 15 * 60_000) {
           if (!store.deletedRooms[delCode] || delAt > store.deletedRooms[delCode]) {
             store.deletedRooms[delCode] = delAt;
             changed = true;
@@ -2311,11 +2390,14 @@ async function runSyncX1WithPlayFabCloud(activeRoomCode?: string | null): Promis
         }
       }
 
-      // Mescla convites diretos entre dispositivos (incluindo notificações de recusa)
+      // Mescla convites diretos entre dispositivos (incluindo notificações de recusa), imune a skew de relógio
       if (Array.isArray(remoteStore.invites)) {
         const localById = new Map(store.invites.map((i) => [i.id, i]));
         for (const rInv of remoteStore.invites) {
-          if (!rInv || !rInv.id || now - rInv.createdAt >= 120_000) continue;
+          const rInvAge = rInv?.createdAtServerMs
+            ? serverNow - rInv.createdAtServerMs
+            : now - (rInv?.createdAt ?? 0);
+          if (!rInv || !rInv.id || rInvAge < -60_000 || rInvAge >= 120_000) continue;
           if (store.deletedRooms[rInv.roomCode]) continue;
           const existing = localById.get(rInv.id);
           if (!existing) {
@@ -2342,12 +2424,17 @@ async function runSyncX1WithPlayFabCloud(activeRoomCode?: string | null): Promis
             }
           }
         }
-        store.invites = Array.from(localById.values()).filter(
-          (inv) =>
-            now - inv.createdAt < 120_000 &&
+        store.invites = Array.from(localById.values()).filter((inv) => {
+          const invAge = inv.createdAtServerMs
+            ? serverNow - inv.createdAtServerMs
+            : now - inv.createdAt;
+          return (
+            invAge >= -60_000 &&
+            invAge < 120_000 &&
             !store.deletedRooms?.[inv.roomCode] &&
-            (store.rooms[inv.roomCode]?.status === "waiting" || inv.status === "rejected"),
-        );
+            (store.rooms[inv.roomCode]?.status === "waiting" || inv.status === "rejected")
+          );
+        });
       }
 
       // Mescla histórico de partidas X1 concluídas para a Caixa de Entrada do ADM em qualquer dispositivo
@@ -2644,7 +2731,7 @@ export function heartbeatOnlinePlayer(player: {
   store.players[player.playerId] = {
     ...player,
     lastSeenAt: now,
-    lastSeenServerMs: getX1ServerNow(now),
+    lastSeenServerMs: getX1ServerNow(),
     lastActiveAt,
   };
   saveStore(store);
@@ -2653,21 +2740,28 @@ export function heartbeatOnlinePlayer(player: {
 export function getX1LobbySnapshot(currentPlayerId?: string, currentPlayerNick?: string) {
   const store = loadStore();
   const now = Date.now();
+  const serverNow = getX1ServerNow();
   const myNick = currentPlayerNick ?? (currentPlayerId ? store.players[currentPlayerId]?.nick : undefined);
 
   const activeMatches = Object.values(store.rooms)
     .filter((r) => {
       if (r.status !== "playing" && r.status !== "countdown") return false;
-      // Ignora salas antigas/abandonadas para não ocultar jogadores online como em partida
-      if (r.status === "countdown" && now - r.createdAt > 5 * 60_000) return false;
+      // Ignora salas antigas/abandonadas usando relógio UTC quando disponível para imunidade a skew
+      if (r.status === "countdown") {
+        const refCreated = r.createdAtServerMs ?? r.createdAt;
+        const refClock = r.createdAtServerMs ? serverNow : now;
+        if (refClock - refCreated > 5 * 60_000) return false;
+      }
       if (r.status === "playing") {
-        const refStart = r.startedAt ?? r.createdAt;
+        const useServer = Boolean(r.startedAtServerMs ?? r.createdAtServerMs);
+        const refStart = r.startedAtServerMs ?? r.createdAtServerMs ?? r.startedAt ?? r.createdAt;
+        const refClock = useServer ? serverNow : now;
         const maxMs = r.durationSec > 0 ? (r.durationSec + 120) * 1000 : 30 * 60_000;
-        if (now - refStart > maxMs) return false;
+        if (refClock - refStart > maxMs) return false;
       }
       return true;
     })
-    .sort((a, b) => b.createdAt - a.createdAt);
+    .sort((a, b) => (b.createdAtServerMs ?? b.createdAt) - (a.createdAtServerMs ?? a.createdAt));
 
   const onlinePlayers = Object.values(store.players)
     .filter((p) => {
@@ -2675,7 +2769,7 @@ export function getX1LobbySnapshot(currentPlayerId?: string, currentPlayerNick?:
       const seenRef = p.receivedAt ?? p.lastSeenAt;
       if (now - seenRef > 120_000) return false;
       const meetsLevelOrBypass =
-        p.level >= 5 ||
+        p.level >= X1_MIN_LEVEL ||
         isAdminOrTestAccount({ id: p.playerId, nick: p.nick, full_name: p.fullName });
       if (!meetsLevelOrBypass) return false;
       const isInActiveMatch = activeMatches.some(
@@ -2743,6 +2837,7 @@ export function createX1Room(args: {
   const store = loadStore();
   store.deletedRooms = store.deletedRooms ?? {};
   const now = Date.now();
+  const serverNow = getX1ServerNow();
   const safeGameId: GameId = X1_SUPPORTED_GAME_IDS.includes(args.gameId)
     ? args.gameId
     : "rpg";
@@ -2760,7 +2855,7 @@ export function createX1Room(args: {
       oldRoom.status === "waiting"
     ) {
       clearLocalOppObservedForRoom(oldCode);
-      store.deletedRooms[oldCode] = now;
+      store.deletedRooms[oldCode] = serverNow;
       delete store.rooms[oldCode];
       store.invites = store.invites.filter((inv) => inv.roomCode !== oldCode);
       void pushCancelledRoomToPlayFab(oldCode, oldRoom);
@@ -2774,7 +2869,6 @@ export function createX1Room(args: {
   const code = generateRoomCode(existingAndDeleted);
   clearLocalOppObservedForRoom(code);
   const seed = Math.floor(Math.random() * 1_000_000);
-  const serverNow = getX1ServerNow(now);
   const matchInstanceId = `${code}_${now}_${Math.random().toString(36).slice(2, 10)}`;
 
   const room: X1Room = {
@@ -2834,6 +2928,7 @@ export function createX1Room(args: {
       toNick: targetNick,
       gameId: safeGameId,
       createdAt: now,
+      createdAtServerMs: serverNow,
       status: "pending",
     });
   }
@@ -2886,7 +2981,7 @@ export function cancelWaitingX1Room(
   store.deletedRooms = store.deletedRooms ?? {};
   const room = store.rooms[clean];
   if (!room) {
-    store.deletedRooms[clean] = Date.now();
+    store.deletedRooms[clean] = getX1ServerNow();
     saveStore(store);
     return false;
   }
@@ -2899,7 +2994,7 @@ export function cancelWaitingX1Room(
   // Não cancela se um desafiante já entrou e iniciou contagem/partida
   if (room.status !== "waiting") return false;
 
-  store.deletedRooms[clean] = Date.now();
+  store.deletedRooms[clean] = getX1ServerNow();
   delete store.rooms[clean];
   store.invites = store.invites.filter((inv) => inv.roomCode !== clean);
   saveStore(store);
@@ -2918,7 +3013,7 @@ export function cancelAllWaitingRoomsForHost(
   if (!hostPlayerId && !hostPlayerNick) return 0;
   const store = loadStore();
   store.deletedRooms = store.deletedRooms ?? {};
-  const now = Date.now();
+  const serverNow = getX1ServerNow();
   let count = 0;
 
   for (const [code, room] of Object.entries(store.rooms)) {
@@ -2926,7 +3021,7 @@ export function cancelAllWaitingRoomsForHost(
       isSameX1Identity(room.host.playerId, room.host.nick, hostPlayerId, hostPlayerNick) &&
       room.status === "waiting"
     ) {
-      store.deletedRooms[code] = now;
+      store.deletedRooms[code] = serverNow;
       delete store.rooms[code];
       store.invites = store.invites.filter((inv) => inv.roomCode !== code);
       void pushCancelledRoomToPlayFab(code, room);
@@ -2942,7 +3037,15 @@ export function cancelAllWaitingRoomsForHost(
 
 export function joinX1Room(args: {
   code: string;
-  guest: { playerId: string; nick: string; school: string; level: number; avatar?: PlayerAvatarConfig };
+  guest: {
+    playerId: string;
+    nick: string;
+    school: string;
+    level: number;
+    age?: number;
+    stage?: AgeStageId;
+    avatar?: PlayerAvatarConfig;
+  };
   awaitHostHandshake?: boolean;
 }): { room: X1Room | null; error: string | null } {
   const clean = args.code.trim().toUpperCase();
@@ -2983,7 +3086,7 @@ export function joinX1Room(args: {
   }
 
   const now = Date.now();
-  const serverNow = getX1ServerNow(now);
+  const serverNow = getX1ServerNow();
   const useCloudHandshake = Boolean(args.awaitHostHandshake);
   room.revision = (room.revision ?? 1) + 10;
   room.host.updatedAt = Math.max(room.host.updatedAt, now);
@@ -2992,6 +3095,8 @@ export function joinX1Room(args: {
     nick: args.guest.nick,
     school: args.guest.school,
     level: args.guest.level,
+    age: args.guest.age,
+    stage: args.guest.stage,
     avatar: args.guest.avatar,
     score: 0,
     correct: 0,
@@ -3037,8 +3142,10 @@ export function joinX1Room(args: {
       revealed: {},
       currentTurnPlayerId: firstPlayerId,
       activeQuestion: null,
-      turnStartedAt: now + X1_COUNTDOWN_DURATION_SEC * 1000,
-      turnStartedAtServerMs: serverNow + X1_COUNTDOWN_DURATION_SEC * 1000,
+      turnStartedAt: useCloudHandshake ? 0 : now + X1_COUNTDOWN_DURATION_SEC * 1000,
+      turnStartedAtServerMs: useCloudHandshake
+        ? undefined
+        : serverNow + X1_COUNTDOWN_DURATION_SEC * 1000,
       turnSeq: 0,
     };
   } else if (room.gameId !== "rpg") {
@@ -3054,43 +3161,58 @@ export function joinX1Room(args: {
   return { room, error: null };
 }
 
+const inFlightHostReadyPromises = new Map<string, Promise<X1Room | null>>();
+
 /**
  * Handshake do Anfitrião: ao detectar que o Desafiante entrou, confirma presença (`hostReady = true`)
  * e fixa o instante absoluto oficial UTC (`countdownEndsAtServerMs`) no relógio do PlayFab,
  * garantindo que ambos os aparelhos contem regressivamente e entrem em `playing` juntos.
+ * Deduplicado por sala para evitar envios concorrentes entre X1ArenaDialog e X1MatchOverlay.
  */
 export async function confirmX1HostReady(code: string): Promise<X1Room | null> {
   const clean = code.trim().toUpperCase();
   if (!clean) return null;
-  if (isPlayFabConfigured()) {
-    await syncX1ServerClockOffset();
-  }
-  const store = loadStore();
-  const room = store.rooms[clean];
-  if (!room || room.status !== "countdown" || !room.guest) return room ?? null;
 
-  if (room.hostReady && room.countdownEndsAtServerMs) {
+  const existingPromise = inFlightHostReadyPromises.get(clean);
+  if (existingPromise) return existingPromise;
+
+  const run = (async (): Promise<X1Room | null> => {
+    if (isPlayFabConfigured()) {
+      await syncX1ServerClockOffset(!isX1ServerClockCalibrated(), 2);
+    }
+    const store = loadStore({ skipAutoStart: true });
+    const room = store.rooms[clean];
+    if (!room || room.status !== "countdown" || !room.guest) return room ?? null;
+
+    if (room.hostReady && room.countdownEndsAtServerMs) {
+      return room;
+    }
+
+    const serverNow = getX1ServerNow();
+    // Ambos usam exatamente o MESMO timestamp absoluto UTC para término da contagem e início da partida
+    const targetStartServerMs =
+      room.countdownEndsAtServerMs ?? serverNow + X1_COUNTDOWN_DURATION_SEC * 1000;
+    room.hostReady = true;
+    room.guestReady = true;
+    room.countdownEndsAtServerMs = targetStartServerMs;
+    room.countdownEndsAt = serverMsToLocalMs(targetStartServerMs);
+    if (room.minadoState) {
+      room.minadoState.turnStartedAtServerMs = targetStartServerMs;
+      room.minadoState.turnStartedAt = serverMsToLocalMs(targetStartServerMs);
+    }
+    room.revision = (room.revision ?? 1) + 2;
+    store.rooms[clean] = room;
+    saveStore(store);
+    await pushRoomToPlayFab(room);
     return room;
-  }
+  })().finally(() => {
+    if (inFlightHostReadyPromises.get(clean) === run) {
+      inFlightHostReadyPromises.delete(clean);
+    }
+  });
 
-  const now = Date.now();
-  const serverNow = getX1ServerNow(now);
-  // Margem de +800ms para o pacote viajar até o Desafiante, mas ambos usam o MESMO timestamp absoluto UTC
-  const targetStartServerMs =
-    room.countdownEndsAtServerMs ?? serverNow + X1_COUNTDOWN_DURATION_SEC * 1000;
-  room.hostReady = true;
-  room.guestReady = true;
-  room.countdownEndsAtServerMs = targetStartServerMs;
-  room.countdownEndsAt = serverMsToLocalMs(targetStartServerMs);
-  if (room.minadoState) {
-    room.minadoState.turnStartedAtServerMs = targetStartServerMs;
-    room.minadoState.turnStartedAt = serverMsToLocalMs(targetStartServerMs);
-  }
-  room.revision = (room.revision ?? 1) + 2;
-  store.rooms[clean] = room;
-  saveStore(store);
-  await pushRoomToPlayFab(room);
-  return room;
+  inFlightHostReadyPromises.set(clean, run);
+  return run;
 }
 
 /**
@@ -3104,15 +3226,14 @@ export async function triggerX1CountdownFallbackIfStuck(
   const clean = code.trim().toUpperCase();
   if (!clean) return null;
   if (isPlayFabConfigured()) {
-    await syncX1ServerClockOffset();
+    await syncX1ServerClockOffset(!isX1ServerClockCalibrated());
   }
-  const store = loadStore();
+  const store = loadStore({ skipAutoStart: true });
   const room = store.rooms[clean];
   if (!room || room.status !== "countdown" || room.countdownEndsAtServerMs) {
     return room ?? null;
   }
-  const now = Date.now();
-  const serverNow = getX1ServerNow(now);
+  const serverNow = getX1ServerNow();
   const joinedAt = room.guestJoinedAtServerMs ?? serverNow;
   if (serverNow - joinedAt < maxWaitMs) {
     return room;
@@ -3135,21 +3256,23 @@ export async function triggerX1CountdownFallbackIfStuck(
 
 /**
  * Transiciona explicitamente uma sala de "countdown" para "playing" e sincroniza na nuvem.
+ * Usa `skipAutoStart: true` para garantir que a persistência, o push ao PlayFab e o
+ * alinhamento de `minadoState.turnStartedAtServerMs` nunca sejam pulados pelo `loadStore()`.
  */
 export function startX1MatchAfterCountdown(code: string): X1Room | null {
   const clean = code.trim().toUpperCase();
-  const store = loadStore();
+  const store = loadStore({ skipAutoStart: true });
   const room = store.rooms[clean];
   if (!room) return null;
   if (room.status === "countdown") {
     const now = Date.now();
-    const serverNow = getX1ServerNow(now);
+    const serverNow = getX1ServerNow();
     const officialStartServerMs = room.countdownEndsAtServerMs ?? serverNow;
     room.status = "playing";
     room.hostReady = true;
     room.guestReady = true;
     room.startedAtServerMs = room.startedAtServerMs ?? officialStartServerMs;
-    room.startedAt = room.startedAt ?? serverMsToLocalMs(room.startedAtServerMs);
+    room.startedAt = serverMsToLocalMs(room.startedAtServerMs);
     if (room.minadoState) {
       room.minadoState.turnStartedAtServerMs = room.startedAtServerMs;
       room.minadoState.turnStartedAt = room.startedAt ?? now;
@@ -3213,7 +3336,15 @@ export async function fetchX1RoomFromCloud(code: string): Promise<X1Room | null>
  */
 export async function joinX1RoomAsync(args: {
   code: string;
-  guest: { playerId: string; nick: string; school: string; level: number; avatar?: PlayerAvatarConfig };
+  guest: {
+    playerId: string;
+    nick: string;
+    school: string;
+    level: number;
+    age?: number;
+    stage?: AgeStageId;
+    avatar?: PlayerAvatarConfig;
+  };
 }): Promise<{ room: X1Room | null; error: string | null }> {
   const clean = args.code.trim().toUpperCase();
   if (clean.length !== 4) {
@@ -3237,9 +3368,9 @@ export async function joinX1RoomAsync(args: {
     };
   }
 
-  // Sincroniza relógio UTC e estado mais recente da nuvem PlayFab (verifica se o anfitrião não cancelou a sala)
+  // Sincroniza relógio UTC (com calibração limpa) e estado mais recente da nuvem PlayFab
   if (isPlayFabConfigured()) {
-    await syncX1ServerClockOffset();
+    await syncX1ServerClockOffset(true, 2);
     await fetchX1RoomFromCloud(clean);
   }
 
@@ -3273,6 +3404,19 @@ export async function joinX1RoomAsync(args: {
           saveStore(st, false);
           return { room: null, error: "Outro jogador entrou nesta sala primeiro." };
         }
+        // Recarrega e ancora guestJoinedAtServerMs somente APÓS a chegada confirmada na nuvem,
+        // impedindo disparo prematuro do fallback de 5s em redes lentas.
+        const postPushStore = loadStore({ skipAutoStart: true });
+        const postPushRoom = postPushStore.rooms[clean];
+        if (postPushRoom && postPushRoom.status === "countdown" && !postPushRoom.countdownEndsAtServerMs) {
+          postPushRoom.guestJoinedAtServerMs = getX1ServerNow();
+          postPushStore.rooms[clean] = postPushRoom;
+          saveStore(postPushStore, false);
+          return { room: postPushRoom, error: null };
+        }
+        if (postPushRoom) {
+          return { room: postPushRoom, error: null };
+        }
       } catch {
         /* ignore verification fallback error */
       }
@@ -3305,7 +3449,7 @@ export function updateX1PlayerProgress(args: {
   if (!side) return room;
 
   const now = Date.now();
-  const serverNow = getX1ServerNow(now);
+  const serverNow = getX1ServerNow();
   room.revision = (room.revision ?? 1) + 1;
   side.score = Math.max(0, Number.isFinite(args.score) ? args.score : side.score);
   side.correct = Math.max(0, args.correct);
@@ -3420,9 +3564,10 @@ export function openX1MinadoCard(
   if (!me || !opp) return { room, error: "Jogadores inválidos." };
 
   const now = Date.now();
-  const serverNow = getX1ServerNow(now);
+  const serverNow = getX1ServerNow();
   room.revision = (room.revision ?? 1) + 1;
   me.updatedAt = now;
+  me.lastSeenAt = now;
 
   if (card.kind === "bonus") {
     // Carta Bônus ou Mina: aplica pontos imediatos e passa a vez
@@ -3506,6 +3651,7 @@ export function answerX1MinadoQuestion(
   const now = Date.now();
   room.revision = (room.revision ?? 1) + 1;
   me.updatedAt = now;
+  me.lastSeenAt = now;
 
   if (isCorrect) {
     me.score += 5;
@@ -3530,7 +3676,7 @@ export function answerX1MinadoQuestion(
   minado.activeQuestion = null;
   minado.currentTurnPlayerId = opp.playerId;
   minado.turnStartedAt = now;
-  minado.turnStartedAtServerMs = getX1ServerNow(now);
+  minado.turnStartedAtServerMs = getX1ServerNow();
   minado.turnSeq = (minado.turnSeq ?? 0) + 1;
 
   if (Object.keys(minado.revealed).length >= minado.board.length) {
@@ -3564,7 +3710,7 @@ export function timeoutX1MinadoQuestion(
   if (!q) return { room };
 
   const now = Date.now();
-  const serverNow = getX1ServerNow(now);
+  const serverNow = getX1ServerNow();
   if (typeof q.expiresAtServerMs === "number" && q.expiresAtServerMs > 0) {
     if (serverNow < q.expiresAtServerMs - 500) {
       return { room };
@@ -3595,7 +3741,7 @@ export function timeoutX1MinadoQuestion(
   minado.activeQuestion = null;
   minado.currentTurnPlayerId = opp.playerId;
   minado.turnStartedAt = now;
-  minado.turnStartedAtServerMs = getX1ServerNow(now);
+  minado.turnStartedAtServerMs = getX1ServerNow();
   minado.turnSeq = (minado.turnSeq ?? 0) + 1;
 
   if (Object.keys(minado.revealed).length >= minado.board.length) {
@@ -3629,12 +3775,17 @@ export function timeoutX1MinadoTurnSelection(
   if (minado.activeQuestion) return { room };
 
   const now = Date.now();
-  const serverNow = getX1ServerNow(now);
+  const serverNow = getX1ServerNow();
   const elapsedLocal = now - (minado.turnStartedAt || now);
   const elapsedServer = minado.turnStartedAtServerMs
     ? serverNow - minado.turnStartedAtServerMs
     : elapsedLocal;
-  const elapsed = Math.max(elapsedLocal, elapsedServer);
+  // Quando o relógio oficial UTC está calibrado, usa EXCLUSIVAMENTE elapsedServer (imune a clock skew);
+  // em modo offline/testes sem calibração, usa Math.max para compatibilidade com simulação local.
+  const elapsed =
+    isX1ServerClockCalibrated() && minado.turnStartedAtServerMs
+      ? elapsedServer
+      : Math.max(elapsedLocal, elapsedServer);
   if (elapsed < (X1_MINADO_TURN_SELECT_TIMEOUT_SEC - 1) * 1000) {
     return { room };
   }
@@ -3714,6 +3865,39 @@ export async function consolidateAndFinishX1ByTimeout(
   return finishX1RoomByTimeout(clean);
 }
 
+/**
+ * Consolidação final anti-split-brain (KO no RPG, conclusão das 25 questões ou encerramento remoto):
+ * Envia o último estado local, aguarda breve janela para jogadas em trânsito do oponente e
+ * sincroniza com a nuvem para que AMBOS os aparelhos convirjam para o MESMO vencedor antes de gravar XP/vitória.
+ */
+export async function consolidateX1FinishedMatch(
+  code: string,
+  myPlayerId: string,
+  graceMs = 1200,
+): Promise<X1Room | null> {
+  const clean = code.trim().toUpperCase();
+  const initial = getX1Room(clean);
+  if (!initial) return null;
+  const isHost = initial.host.playerId === myPlayerId;
+  const isGuest = initial.guest?.playerId === myPlayerId;
+  if (!isHost && !isGuest) return initial;
+
+  if (isPlayFabConfigured()) {
+    const myRole: "host" | "guest" = isHost ? "host" : "guest";
+    if (initial.gameId !== "minado") {
+      await pushPlayerSideToPlayFab(initial, myRole, false);
+    } else {
+      await pushRoomToPlayFab(initial, false);
+    }
+    if (graceMs > 0) {
+      await new Promise((r) => setTimeout(r, graceMs));
+    }
+    await syncX1WithPlayFabCloud(clean);
+  }
+
+  return getX1Room(clean) ?? initial;
+}
+
 export function closeX1Room(code: string) {
   const clean = code.trim().toUpperCase();
   clearLocalOppObservedForRoom(clean);
@@ -3731,7 +3915,7 @@ export function closeX1Room(code: string) {
     return;
   }
 
-  store.deletedRooms[clean] = Date.now();
+  store.deletedRooms[clean] = getX1ServerNow();
   delete store.rooms[clean];
   saveStore(store);
   void pushCancelledRoomToPlayFab(clean, prev);
