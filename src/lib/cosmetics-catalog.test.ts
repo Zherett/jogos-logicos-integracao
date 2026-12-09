@@ -19,6 +19,7 @@ import {
   getUnlockedAvatarIds,
   grantCosmeticToProfile,
   isSafeCosmeticImageUrl,
+  measurePlatformCatalogsBytes,
   mergeMonotonicCountRecords,
   mergeWithDefaultAuras,
   mergeWithDefaultAvatars,
@@ -141,6 +142,22 @@ describe("Catálogo de Cosméticos e Regras da Loja", () => {
     const resolved = resolveEquippedAura(granted.profile);
     assert.equal(resolved?.id, CHRISTMAS_AURA_ID);
     assert.equal(resolved?.kind, "christmas");
+  });
+
+  it("mede o tamanho de PlatformAdminCatalogs ignorando cardsCatalog (já fatiado em chaves próprias)", () => {
+    const hugeCardsCatalog = Array.from({ length: 120 }, (_, i) => ({
+      id: `card_${i}`,
+      name: `Carta ${i}`,
+      imageUrl: "x".repeat(1000),
+    }));
+    const bytes = measurePlatformCatalogsBytes({
+      cardPacks: [],
+      chestsCatalog: [],
+      avatarsCatalog: [],
+      aurasCatalog: [],
+      ...({ cardsCatalog: hugeCardsCatalog } as Record<string, unknown>),
+    });
+    assert.ok(bytes < 1000, `Esperava < 1 KB sem cardsCatalog, recebeu ${bytes} bytes`);
   });
 
   it("aloca itens iguais no mesmo slot com quantidade ilimitada e tipos diferentes em slots separados até 15", () => {

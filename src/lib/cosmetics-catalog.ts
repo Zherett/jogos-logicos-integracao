@@ -1227,20 +1227,22 @@ export function paginateUnifiedInventorySlots<T>(
   return { page, totalPages, totalItems, slots };
 }
 
-/** Calcula o tamanho UTF-8 aproximado da chave `PlatformAdminCatalogs` (limite PlayFab: 100 KB). */
+/**
+ * Calcula o tamanho UTF-8 aproximado da chave `PlatformAdminCatalogs` (limite PlayFab: 100 KB).
+ * Observação: `cardsCatalog` NÃO entra nesta medição pois já é salvo em chaves fatiadas
+ * próprias (`PlatformAdminCards_0..N` + `PlatformAdminCardsMeta`).
+ */
 export function measurePlatformCatalogsBytes(payload: {
   cardPacks?: unknown;
   chestsCatalog?: unknown;
   avatarsCatalog?: unknown;
   aurasCatalog?: unknown;
-  cardsCatalog?: unknown;
 }): number {
   const json = JSON.stringify({
     cardPacks: payload.cardPacks ?? [],
     chestsCatalog: payload.chestsCatalog ?? [],
     avatarsCatalog: payload.avatarsCatalog ?? [],
     aurasCatalog: payload.aurasCatalog ?? [],
-    ...(payload.cardsCatalog ? { cardsCatalog: payload.cardsCatalog } : {}),
   });
   return typeof TextEncoder !== "undefined" ? new TextEncoder().encode(json).length : json.length;
 }

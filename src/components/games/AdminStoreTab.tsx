@@ -227,7 +227,12 @@ export function AdminStoreTab({
     msg: string,
     opts?: MergeAdminConfigWriteOptions,
   ) {
-    const payloadBytes = measurePlatformCatalogsBytes(next);
+    const payloadBytes = measurePlatformCatalogsBytes({
+      cardPacks: next.cardPacks,
+      chestsCatalog: next.chestsCatalog,
+      avatarsCatalog: next.avatarsCatalog,
+      aurasCatalog: next.aurasCatalog,
+    });
     if (payloadBytes > 98_000) {
       onShowFeedback?.(
         `⚠️ Catálogo excedeu 98 KB (${Math.round(payloadBytes / 1024)} KB) — limite máximo do PlayFab é 100 KB. Remova imagens base64 grandes ou itens antigos antes de salvar.`,
