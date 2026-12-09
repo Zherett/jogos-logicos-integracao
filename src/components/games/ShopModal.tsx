@@ -22,6 +22,14 @@ import {
   type AvatarDefinition,
   type AvatarLetterVariant,
 } from "@/lib/cosmetics-catalog";
+import {
+  GEOMETRIC_AVATAR_PALETTES,
+  GEOMETRIC_AVATAR_TIER_META,
+  getGeometricAvatarMeta,
+  resolveGeometricPalette,
+  type GeometricAvatarTier,
+  type GeometricPaletteId,
+} from "@/lib/geometric-avatars";
 import { usePlayerAuth } from "@/lib/player-auth";
 import {
   getActiveAccount,
@@ -72,6 +80,10 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
   const [activePill, setActivePill] = useState<ShopPill>("destaques");
   const [cosmeticFilter, setCosmeticFilter] = useState<"todos" | "avatares" | "auras">("todos");
   const [avatarSubcategory, setAvatarSubcategory] = useState<AvatarCategory>("icon");
+  const [emblemTierFilter, setEmblemTierFilter] = useState<"all" | GeometricAvatarTier>("all");
+  const [emblemPreviewPaletteId, setEmblemPreviewPaletteId] = useState<GeometricPaletteId>(() =>
+    resolveGeometricPalette(profile?.equippedAvatar?.color).id,
+  );
   const [letterVariantFilter, setLetterVariantFilter] = useState<"all" | AvatarLetterVariant>("all");
   const [letterSearch, setLetterSearch] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -169,12 +181,13 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
   useEffect(() => {
     if (open) {
       setFeedback(null);
+      setEmblemPreviewPaletteId(resolveGeometricPalette(profile?.equippedAvatar?.color).id);
     } else {
       clearShopTimers();
       setPackReveal(null);
       setPurchasedReceipt(null);
     }
-  }, [open]);
+  }, [open, profile?.equippedAvatar?.color]);
 
   useEffect(() => {
     setFeedback(null);
@@ -198,6 +211,17 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
     () => avatars.filter((a) => getAvatarCategory(a) === "icon"),
     [avatars],
   );
+  const emblemAvatars = useMemo(
+    () => avatars.filter((a) => getAvatarCategory(a) === "emblem"),
+    [avatars],
+  );
+  const filteredEmblemAvatars = useMemo(() => {
+    if (emblemTierFilter === "all") return emblemAvatars;
+    return emblemAvatars.filter((av) => {
+      const tier = av.geometricTier ?? getGeometricAvatarMeta(av.geometricAvatarId)?.tier;
+      return tier === emblemTierFilter;
+    });
+  }, [emblemAvatars, emblemTierFilter]);
   const letterAvatars = useMemo(
     () => avatars.filter((a) => getAvatarCategory(a) === "letter"),
     [avatars],
@@ -584,7 +608,11 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
                           className="flex flex-col justify-between gap-2.5 rounded-2xl border bg-card p-3 shadow-2xs"
                         >
                           <div className="flex items-center gap-2.5">
-                            <PlayerAvatarBadge avatar={av} size="sm" />
+                            <PlayerAvatarBadge
+                              avatar={av}
+                              color={profile?.equippedAvatar?.color}
+                              size="sm"
+                            />
                             <div className="min-w-0">
                               <div className="font-display text-sm font-black truncate">{av.name}</div>
                               <p className="text-[11px] text-muted-foreground line-clamp-2">{av.description}</p>
@@ -780,8 +808,8 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
                     <div className="text-xs font-black uppercase tracking-wider text-muted-foreground">
                       Avatares
                     </div>
-                    {/* Subcategoria em pílulas: Ícones | Letras */}
-                    <div className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-secondary/40 p-0.5">
+                    {/* Subcategoria em pílulas: Ícones | Emblemas | Letras */}
+                    <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-border/70 bg-secondary/40 p-0.5">
                       <button
                         type="button"
                         onClick={() => setAvatarSubcategory("icon")}
@@ -792,6 +820,17 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
                         }`}
                       >
                         Ícones ({iconAvatars.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAvatarSubcategory("emblem")}
+                        className={`rounded-full px-3 py-1 text-[11px] font-extrabold transition-all cursor-pointer ${
+                          avatarSubcategory === "emblem"
+                            ? "bg-primary text-primary-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        Emblemas ({emblemAvatars.length})
                       </button>
                       <button
                         type="button"
@@ -806,6 +845,71 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
                       </button>
                     </div>
                   </div>
+
+                  {avatarSubcategory === "emblem" && (
+                    <div className="space-y-2.5 rounded-2xl border border-border/60 bg-secondary/20 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEmblemTierFilter("all")}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-bold border transition-all cursor-pointer ${
+                              emblemTierFilter === "all"
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "bg-background text-muted-foreground border-border/60 hover:text-foreground"
+                            }`}
+                          >
+                            Todos
+                          </button>
+                          {GEOMETRIC_AVATAR_TIER_META.map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => setEmblemTierFilter(t.id)}
+                              className={`rounded-full px-2.5 py-1 text-[11px] font-bold border transition-all cursor-pointer ${
+                                emblemTierFilter === t.id
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "bg-background text-muted-foreground border-border/60 hover:text-foreground"
+                              }`}
+                            >
+                              {t.shortLabel}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-muted-foreground">
+                            Prévia:
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {GEOMETRIC_AVATAR_PALETTES.map((pal) => {
+                              const active = emblemPreviewPaletteId === pal.id;
+                              return (
+                                <button
+                                  key={pal.id}
+                                  type="button"
+                                  title={`Prévia: ${pal.name}`}
+                                  aria-label={`Prévia da paleta ${pal.name}`}
+                                  onClick={() => setEmblemPreviewPaletteId(pal.id)}
+                                  className={`h-5 w-5 rounded-full border-2 transition-transform cursor-pointer ${
+                                    active
+                                      ? "scale-115 border-foreground shadow-xs"
+                                      : "border-border/70 hover:scale-105"
+                                  }`}
+                                  style={{
+                                    background: `linear-gradient(135deg, ${pal.primary} 52%, ${pal.secondary} 52%)`,
+                                  }}
+                                />
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        ✨ Emblemas <b>Essenciais, Refinados e Avançados</b> adaptam-se às 8 paletas gratuitas do seu perfil. Os 2 emblemas <b>Cintilantes</b> têm cores exclusivas animadas!
+                      </p>
+                    </div>
+                  )}
 
                   {avatarSubcategory === "letter" && (
                     <div className="space-y-2.5 rounded-2xl border border-border/60 bg-secondary/20 p-3">
@@ -867,15 +971,21 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
 
                   {(() => {
                     const visibleAvatars =
-                      avatarSubcategory === "icon" ? iconAvatars : filteredLetterAvatars;
+                      avatarSubcategory === "icon"
+                        ? iconAvatars
+                        : avatarSubcategory === "emblem"
+                          ? filteredEmblemAvatars
+                          : filteredLetterAvatars;
                     if (visibleAvatars.length === 0) {
                       return (
                         <div className="rounded-2xl border border-dashed border-border/70 bg-secondary/15 p-6 text-center text-xs text-muted-foreground">
                           {avatarSubcategory === "icon"
                             ? "Nenhum avatar de ícone disponível na loja no momento."
-                            : letterSearch.trim()
-                              ? `Nenhuma letra encontrada para "${letterSearch}".`
-                              : "Nenhuma letra disponível para este filtro."}
+                            : avatarSubcategory === "emblem"
+                              ? "Nenhum emblema geométrico disponível para este filtro."
+                              : letterSearch.trim()
+                                ? `Nenhuma letra encontrada para "${letterSearch}".`
+                                : "Nenhuma letra disponível para este filtro."}
                         </div>
                       );
                     }
@@ -885,16 +995,56 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
                           const owned = unlockedAvatarSet.has(av.id);
                           const equipped = profile?.equippedAvatar?.id === av.id;
                           const equippedSecondary = profile?.equippedAvatar?.secondaryId === av.id;
+                          const geoMeta = av.geometricAvatarId
+                            ? getGeometricAvatarMeta(av.geometricAvatarId)
+                            : null;
+                          const isSpecialEmblem = geoMeta && geoMeta.colorMode !== "adaptive";
                           return (
                             <div
                               key={av.id}
-                              className="flex flex-col justify-between gap-2.5 rounded-2xl border bg-card p-3"
+                              className={`flex flex-col justify-between gap-2.5 rounded-2xl border bg-card p-3 ${
+                                isSpecialEmblem ? "border-amber-500/45 shadow-xs" : ""
+                              }`}
                             >
                               <div className="flex items-center gap-2.5">
-                                <PlayerAvatarBadge avatar={av} size="sm" />
+                                <PlayerAvatarBadge
+                                  avatar={av}
+                                  color={profile?.equippedAvatar?.color}
+                                  paletteId={
+                                    avatarSubcategory === "emblem"
+                                      ? emblemPreviewPaletteId
+                                      : undefined
+                                  }
+                                  size={avatarSubcategory === "emblem" ? "md" : "sm"}
+                                />
                                 <div className="min-w-0">
-                                  <div className="font-display text-sm font-black truncate">{av.name}</div>
-                                  <p className="text-[11px] text-muted-foreground line-clamp-2">{av.description}</p>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-display text-sm font-black truncate">
+                                      {av.name}
+                                    </span>
+                                  </div>
+                                  {geoMeta && (
+                                    <span
+                                      className={`mt-0.5 inline-flex items-center rounded-full px-1.5 py-0.2 text-[9px] font-extrabold uppercase tracking-wide ${
+                                        geoMeta.colorMode === "gold"
+                                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                          : geoMeta.colorMode === "rainbow"
+                                            ? "bg-fuchsia-500/15 text-fuchsia-600 dark:text-fuchsia-400"
+                                            : geoMeta.tier === "advanced"
+                                              ? "bg-sky-500/15 text-sky-600 dark:text-sky-400"
+                                              : geoMeta.tier === "medium"
+                                                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                                                : "bg-secondary text-muted-foreground"
+                                      }`}
+                                    >
+                                      {geoMeta.colorMode !== "adaptive"
+                                        ? `✦ ${geoMeta.tierLabel}`
+                                        : geoMeta.tierLabel}
+                                    </span>
+                                  )}
+                                  <p className="text-[11px] text-muted-foreground line-clamp-2 mt-0.5">
+                                    {av.description}
+                                  </p>
                                 </div>
                               </div>
                               {owned ? (
@@ -1072,7 +1222,11 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
 
             <div className="mt-4 flex flex-col items-center rounded-2xl border border-dashed border-border/80 bg-secondary/30 p-4 text-center">
               {purchasedReceipt.kind === "avatar" ? (
-                <PlayerAvatarBadge avatar={purchasedReceipt.item} size="lg" />
+                <PlayerAvatarBadge
+                  avatar={purchasedReceipt.item}
+                  color={profile?.equippedAvatar?.color}
+                  size="lg"
+                />
               ) : (
                 (() => {
                   const pres = getAuraPresentation(purchasedReceipt.item);

@@ -116,6 +116,10 @@ export function AdminStoreTab({
     () => avatars.filter((a) => getAvatarCategory(a) === "icon"),
     [avatars],
   );
+  const emblemAvatars = useMemo(
+    () => avatars.filter((a) => getAvatarCategory(a) === "emblem"),
+    [avatars],
+  );
   const letterAvatars = useMemo(
     () => avatars.filter((a) => getAvatarCategory(a) === "letter"),
     [avatars],
@@ -694,7 +698,7 @@ export function AdminStoreTab({
           </form>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-secondary/40 p-0.5">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-border/70 bg-secondary/40 p-0.5">
               <button
                 type="button"
                 onClick={() => setAvatarSubcategory("icon")}
@@ -705,6 +709,17 @@ export function AdminStoreTab({
                 }`}
               >
                 Ícones ({iconAvatars.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAvatarSubcategory("emblem")}
+                className={`rounded-full px-3 py-1 text-xs font-extrabold transition-all cursor-pointer ${
+                  avatarSubcategory === "emblem"
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Emblemas ({emblemAvatars.length})
               </button>
               <button
                 type="button"
@@ -771,7 +786,12 @@ export function AdminStoreTab({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-96 overflow-y-auto pr-1">
-            {(avatarSubcategory === "icon" ? iconAvatars : filteredLetterAvatars).map((av) => (
+            {(avatarSubcategory === "icon"
+              ? iconAvatars
+              : avatarSubcategory === "emblem"
+                ? emblemAvatars
+                : filteredLetterAvatars
+            ).map((av) => (
               <div
                 key={av.id}
                 className={`flex items-center justify-between gap-2.5 rounded-2xl border bg-card p-3 ${

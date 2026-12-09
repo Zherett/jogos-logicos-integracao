@@ -15,6 +15,10 @@ import {
   resolveEquippedAura,
   resolveEquippedAvatar,
 } from "@/lib/cosmetics-catalog";
+import {
+  isFixedPaletteGeometricAvatar,
+  resolveGeometricPalette,
+} from "@/lib/geometric-avatars";
 import { usePlayerAuth } from "@/lib/player-auth";
 import { getActiveAccount, syncActiveProfileChangeToPlayFab } from "@/lib/playfab";
 import { getAuraPresentation, PlayerAvatarBadge } from "./PlayerAvatarBadge";
@@ -93,6 +97,14 @@ export function CustomizeProfileModal({ open, onOpenChange }: CustomizeProfileMo
       : null;
   const previewAura = unlockedAuras.find((a) => a.id === selectedAuraId) ?? null;
   const previewCardAura = getAuraPresentation(previewAura);
+  const activePaletteId = resolveGeometricPalette(selectedColor).id;
+  const primaryIsFixedPalette = isFixedPaletteGeometricAvatar(previewAvatar?.geometricAvatarId);
+  const secondaryIsFixedPalette = isFixedPaletteGeometricAvatar(
+    previewSecondaryAvatar?.geometricAvatarId,
+  );
+  const hasAnyFixedPalette = primaryIsFixedPalette || secondaryIsFixedPalette;
+  const allSelectedFixedPalette =
+    primaryIsFixedPalette && (!previewSecondaryAvatar || secondaryIsFixedPalette);
 
   function handleSelectAvatar(avatarId: string) {
     if (!dualUnlocked || activeSlot === "primary") {
@@ -332,14 +344,23 @@ export function CustomizeProfileModal({ open, onOpenChange }: CustomizeProfileMo
             </div>
           </div>
 
-          {/* 2. Cores Básicas Gratuitas */}
+          {/* 2. Paletas e Cores Gratuitas (Unificadas) */}
           <div className="space-y-2">
-            <div className="text-xs font-bold text-foreground">
-              Cores Básicas do Avatar (Gratuitas)
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="text-xs font-bold text-foreground">
+                Paletas e Cores do Avatar (Gratuitas)
+              </div>
+              {hasAnyFixedPalette && (
+                <span className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                  {allSelectedFixedPalette
+                    ? "Paleta exclusiva cintilante ativa"
+                    : "Aplica-se ao avatar adaptável"}
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap gap-2">
               {AVATAR_BASIC_COLORS.map((c) => {
-                const active = selectedColor.toLowerCase() === c.hex.toLowerCase();
+                const active = activePaletteId === c.id;
                 return (
                   <button
                     key={c.id}
@@ -353,8 +374,10 @@ export function CustomizeProfileModal({ open, onOpenChange }: CustomizeProfileMo
                     }`}
                   >
                     <span
-                      className="h-3.5 w-3.5 rounded-full border border-black/20"
-                      style={{ backgroundColor: c.hex }}
+                      className="h-3.5 w-3.5 rounded-full border border-black/25 shrink-0"
+                      style={{
+                        background: `linear-gradient(135deg, ${c.hex} 52%, ${c.secondaryHex} 52%)`,
+                      }}
                     />
                     <span>{c.label}</span>
                   </button>

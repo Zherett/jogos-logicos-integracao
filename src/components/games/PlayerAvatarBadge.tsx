@@ -28,6 +28,7 @@ import {
   type AvatarIconKey,
   type AvatarLetterVariant,
 } from "@/lib/cosmetics-catalog";
+import { GeometricAvatar } from "./GeometricAvatar";
 
 export function getAuraPresentation(aura?: AuraDefinition | null): {
   className: string;
@@ -204,10 +205,12 @@ function AvatarContent({
   av,
   iconClass,
   letterClass,
+  paletteRef,
 }: {
   av: AvatarDefinition;
   iconClass: string;
   letterClass: string;
+  paletteRef: string;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
   useEffect(() => {
@@ -224,6 +227,16 @@ function AvatarContent({
       />
     );
   }
+  if (av.geometricAvatarId) {
+    return (
+      <GeometricAvatar
+        avatarId={av.geometricAvatarId}
+        paletteId={paletteRef}
+        size="100%"
+        className="block h-full w-full"
+      />
+    );
+  }
   if (av.letterChar) {
     return renderLetterAvatar(av.letterChar, av.letterVariant, letterClass);
   }
@@ -234,6 +247,7 @@ interface PlayerAvatarBadgeProps {
   avatar?: AvatarDefinition | null;
   secondaryAvatar?: AvatarDefinition | null;
   color?: string;
+  paletteId?: string;
   aura?: AuraDefinition | null;
   size?: "xs" | "sm" | "md" | "lg";
   className?: string;
@@ -257,12 +271,14 @@ export function PlayerAvatarBadge({
   avatar,
   secondaryAvatar,
   color = DEFAULT_AVATAR_COLOR,
+  paletteId,
   aura,
   size = "md",
   className = "",
 }: PlayerAvatarBadgeProps) {
   const activeAvatar = avatar ?? DEFAULT_AVATARS[0];
   const safeColor = sanitizeHex6(color, DEFAULT_AVATAR_COLOR);
+  const paletteRef = paletteId || safeColor;
   const safeAuraPrimary = aura ? sanitizeHex6(aura.primaryColor, "#3b82f6") : null;
   const hasDual = Boolean(secondaryAvatar && secondaryAvatar.id !== activeAvatar.id);
   const dims = SIZE_CLASSES[size];
@@ -271,30 +287,44 @@ export function PlayerAvatarBadge({
   const secondaryHasSafeImg = Boolean(
     secondaryAvatar?.imageUrl && isSafeCosmeticImageUrl(secondaryAvatar.imageUrl),
   );
+  const primaryIsGeometric = Boolean(!primaryHasSafeImg && activeAvatar.geometricAvatarId);
+  const secondaryIsGeometric = Boolean(!secondaryHasSafeImg && secondaryAvatar?.geometricAvatarId);
 
   if (!hasDual || !secondaryAvatar) {
+    const useSelfFramedEmblem = primaryIsGeometric && !aura;
     return (
       <div
-        className={`relative grid shrink-0 place-items-center overflow-hidden border-2 shadow-sm transition-all ${dims.box} ${auraPres.className} ${className}`}
+        className={`relative grid shrink-0 place-items-center overflow-hidden shadow-sm transition-all ${dims.box} ${
+          primaryIsGeometric ? "rounded-[22%]" : ""
+        } ${useSelfFramedEmblem ? "border-0" : "border-2"} ${auraPres.className} ${className}`}
         style={{
-          backgroundColor: primaryHasSafeImg ? undefined : `${safeColor}22`,
-          borderColor: safeAuraPrimary ?? `${safeColor}88`,
+          backgroundColor: primaryHasSafeImg || primaryIsGeometric ? undefined : `${safeColor}22`,
+          borderColor: useSelfFramedEmblem ? undefined : (safeAuraPrimary ?? `${safeColor}88`),
           color: safeColor,
           ...auraPres.style,
         }}
         title={activeAvatar.name}
       >
-        <AvatarContent av={activeAvatar} iconClass={dims.icon} letterClass={dims.letter} />
+        <AvatarContent
+          av={activeAvatar}
+          iconClass={dims.icon}
+          letterClass={dims.letter}
+          paletteRef={paletteRef}
+        />
       </div>
     );
   }
 
+  const bothSelfFramedEmblems = primaryIsGeometric && secondaryIsGeometric && !aura;
+
   return (
     <div
-      className={`relative shrink-0 overflow-hidden border-2 shadow-sm transition-all perspective-1000 ${dims.box} ${auraPres.className} ${className}`}
+      className={`relative shrink-0 overflow-hidden shadow-sm transition-all perspective-1000 ${dims.box} ${
+        primaryIsGeometric && secondaryIsGeometric ? "rounded-[22%]" : ""
+      } ${bothSelfFramedEmblems ? "border-0" : "border-2"} ${auraPres.className} ${className}`}
       style={{
-        backgroundColor: `${safeColor}18`,
-        borderColor: safeAuraPrimary ?? `${safeColor}88`,
+        backgroundColor: bothSelfFramedEmblems ? undefined : `${safeColor}18`,
+        borderColor: bothSelfFramedEmblems ? undefined : (safeAuraPrimary ?? `${safeColor}88`),
         color: safeColor,
         ...auraPres.style,
       }}
@@ -305,20 +335,30 @@ export function PlayerAvatarBadge({
         <div
           className="absolute inset-0 grid place-items-center backface-hidden animate-avatar-dual-face-a"
           style={{
-            backgroundColor: primaryHasSafeImg ? undefined : `${safeColor}22`,
+            backgroundColor: primaryHasSafeImg || primaryIsGeometric ? undefined : `${safeColor}22`,
           }}
         >
-          <AvatarContent av={activeAvatar} iconClass={dims.icon} letterClass={dims.letter} />
+          <AvatarContent
+            av={activeAvatar}
+            iconClass={dims.icon}
+            letterClass={dims.letter}
+            paletteRef={paletteRef}
+          />
         </div>
 
         {/* Face B (Avatar Secundário) */}
         <div
           className="absolute inset-0 grid place-items-center backface-hidden animate-avatar-dual-face-b"
           style={{
-            backgroundColor: secondaryHasSafeImg ? undefined : `${safeColor}22`,
+            backgroundColor: secondaryHasSafeImg || secondaryIsGeometric ? undefined : `${safeColor}22`,
           }}
         >
-          <AvatarContent av={secondaryAvatar} iconClass={dims.icon} letterClass={dims.letter} />
+          <AvatarContent
+            av={secondaryAvatar}
+            iconClass={dims.icon}
+            letterClass={dims.letter}
+            paletteRef={paletteRef}
+          />
         </div>
       </div>
 

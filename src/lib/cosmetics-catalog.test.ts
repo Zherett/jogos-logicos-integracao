@@ -32,8 +32,8 @@ import {
 import { DEFAULT_CARD_PACKS } from "./cards-catalog.ts";
 
 describe("Catálogo de Cosméticos e Regras da Loja", () => {
-  it("disponibiliza o avatar padrão e 6 cores básicas gratuitas", () => {
-    assert.equal(AVATAR_BASIC_COLORS.length, 6);
+  it("disponibiliza o avatar padrão e 8 paletas/cores básicas gratuitas", () => {
+    assert.equal(AVATAR_BASIC_COLORS.length, 8);
     const profile: CosmeticProfileSlice = { coins: 0 };
     const resolved = resolveEquippedAvatar(profile);
     assert.equal(resolved.avatar.id, DEFAULT_AVATAR_ID);
@@ -186,11 +186,14 @@ describe("Catálogo de Cosméticos e Regras da Loja", () => {
     );
   });
 
-  it("gera 78 avatares de letras (A-Z em 3 variações) com preços e subcategorias corretos", () => {
+  it("gera 78 avatares de letras (A-Z em 3 variações) e 20 emblemas geométricos com preços e subcategorias corretos", () => {
     const letters = DEFAULT_AVATARS.filter((a) => getAvatarCategory(a) === "letter");
     const icons = DEFAULT_AVATARS.filter((a) => getAvatarCategory(a) === "icon");
+    const emblems = DEFAULT_AVATARS.filter((a) => getAvatarCategory(a) === "emblem");
     assert.equal(letters.length, 26 * 3);
     assert.ok(icons.length >= 19);
+    assert.equal(emblems.length, 20);
+    assert.equal(extractCustomAvatarsForStorage([...DEFAULT_AVATARS]).length, 0);
 
     const simple = letters.filter((a) => a.letterVariant === "simple");
     const round = letters.filter((a) => a.letterVariant === "round");

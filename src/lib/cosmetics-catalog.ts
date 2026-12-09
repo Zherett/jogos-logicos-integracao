@@ -1,6 +1,13 @@
 // Catálogo de Cosméticos (Avatares e Auras do Perfil) e Regras de Loja (browser-safe)
 
 import type { CardPackDefinition } from "./cards-catalog.ts";
+import {
+  GEOMETRIC_AVATAR_PALETTES,
+  GEOMETRIC_AVATARS,
+  type GeometricAvatarId,
+  type GeometricAvatarTier,
+  type GeometricPaletteId,
+} from "./geometric-avatars.ts";
 import { isSafeHttpOrRelativeMediaUrl } from "./media-url.ts";
 
 export type AvatarIconKey =
@@ -26,7 +33,7 @@ export type AvatarIconKey =
 
 export type CosmeticKind = "avatar" | "aura";
 
-export type AvatarCategory = "icon" | "letter";
+export type AvatarCategory = "icon" | "emblem" | "letter";
 export type AvatarLetterVariant = "simple" | "round" | "square";
 
 export const LEVEL5_FREE_LETTER_MIN_LEVEL = 5;
@@ -63,19 +70,24 @@ export const AVATAR_LETTER_VARIANTS: readonly {
 ] as const;
 
 export interface AvatarBasicColor {
-  id: string;
+  id: GeometricPaletteId;
   label: string;
   hex: string;
+  secondaryHex: string;
+  surfaceHex: string;
+  legacyHex?: string;
 }
 
-export const AVATAR_BASIC_COLORS: readonly AvatarBasicColor[] = [
-  { id: "azul", label: "Azul", hex: "#3b82f6" },
-  { id: "verde", label: "Verde", hex: "#10b981" },
-  { id: "amarelo", label: "Amarelo", hex: "#f59e0b" },
-  { id: "roxo", label: "Roxo", hex: "#8b5cf6" },
-  { id: "rosa", label: "Rosa", hex: "#ec4899" },
-  { id: "grafite", label: "Grafite", hex: "#64748b" },
-] as const;
+export const AVATAR_BASIC_COLORS: readonly AvatarBasicColor[] = GEOMETRIC_AVATAR_PALETTES.map(
+  (palette) => ({
+    id: palette.id,
+    label: palette.name,
+    hex: palette.primary,
+    secondaryHex: palette.secondary,
+    surfaceHex: palette.surface,
+    ...(palette.legacyHex ? { legacyHex: palette.legacyHex } : {}),
+  }),
+);
 
 export const DEFAULT_AVATAR_ID = "avatar_default";
 export const DEFAULT_AVATAR_COLOR = AVATAR_BASIC_COLORS[0].hex;
@@ -86,6 +98,10 @@ export interface AvatarDefinition {
   description: string;
   category?: AvatarCategory;
   iconKey?: AvatarIconKey;
+  /** ID do emblema geométrico Dark Sci-Fi para avatares da categoria "emblem" */
+  geometricAvatarId?: GeometricAvatarId;
+  /** Tier visual/econômico do emblema geométrico */
+  geometricTier?: GeometricAvatarTier;
   /** Letra maiúscula de A a Z para avatares da categoria "letter" */
   letterChar?: string;
   /** Variação estilística da letra: simples, arredondada ou quadrada/geométrica */
@@ -99,10 +115,28 @@ export interface AvatarDefinition {
   createdAt?: string;
 }
 
-export function getAvatarCategory(avatar?: Pick<AvatarDefinition, "category" | "letterChar"> | null): AvatarCategory {
+export function getAvatarCategory(
+  avatar?: Pick<AvatarDefinition, "category" | "letterChar" | "geometricAvatarId"> | null,
+): AvatarCategory {
   if (!avatar) return "icon";
   if (avatar.category === "letter" || avatar.letterChar) return "letter";
+  if (avatar.category === "emblem" || avatar.geometricAvatarId) return "emblem";
   return "icon";
+}
+
+export function buildDefaultGeometricAvatars(): AvatarDefinition[] {
+  return GEOMETRIC_AVATARS.map((item) => ({
+    id: item.catalogId,
+    name: item.name,
+    description: item.description,
+    category: "emblem",
+    geometricAvatarId: item.id,
+    geometricTier: item.tier,
+    priceCoins: item.priceCoins,
+    featured: Boolean(item.featured),
+    enabled: true,
+    isDefault: true,
+  }));
 }
 
 const AVATAR_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
@@ -152,7 +186,7 @@ export const DEFAULT_AVATARS: readonly AvatarDefinition[] = [
   {
     id: DEFAULT_AVATAR_ID,
     name: "Avatar Padrão",
-    description: "Ícone clássico de contato com 6 cores gratuitas.",
+    description: "Ícone clássico de contato com 8 paletas gratuitas.",
     iconKey: "user",
     priceCoins: 0,
     featured: false,
@@ -327,6 +361,7 @@ export const DEFAULT_AVATARS: readonly AvatarDefinition[] = [
     enabled: true,
     isDefault: true,
   },
+  ...buildDefaultGeometricAvatars(),
   ...buildDefaultLetterAvatars(),
 ];
 
@@ -545,7 +580,14 @@ export function mergeWithDefaultAvatars(custom?: AvatarDefinition[] | null): Ava
     if (!item || !item.id) continue;
     const base = byId.get(item.id);
     const hasSafeImage = Boolean(item.imageUrl && isSafeCosmeticImageUrl(item.imageUrl));
-    if (item.imageUrl && !hasSafeImage && !base && !item.iconKey && !item.letterChar) {
+    if (
+      item.imageUrl &&
+      !hasSafeImage &&
+      !base &&
+      !item.iconKey &&
+      !item.letterChar &&
+      !item.geometricAvatarId
+    ) {
       continue;
     }
     const cleanItem = stripUndefinedEntries(item as unknown as Record<string, unknown>) as Partial<AvatarDefinition>;
@@ -605,6 +647,8 @@ export function extractCustomAvatarsForStorage(allAvatars: AvatarDefinition[]): 
       av.name !== def.name ||
       av.description !== def.description ||
       (av.iconKey ?? "") !== (def.iconKey ?? "") ||
+      (av.geometricAvatarId ?? "") !== (def.geometricAvatarId ?? "") ||
+      (av.geometricTier ?? "") !== (def.geometricTier ?? "") ||
       (av.category ?? "") !== (def.category ?? "") ||
       (av.letterChar ?? "") !== (def.letterChar ?? "") ||
       (av.letterVariant ?? "") !== (def.letterVariant ?? "") ||

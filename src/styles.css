@@ -622,6 +622,99 @@
   animation: avatar-dual-foil-sweep 10s ease-in-out infinite;
 }
 
+/* Emblemas Geométricos Especiais Cintilantes (Dourado & Arco-Íris) */
+@keyframes emblem-twinkle {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(0.72) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18) rotate(22deg);
+  }
+}
+
+@keyframes emblem-gold-pulse {
+  0%, 100% {
+    opacity: 0.16;
+  }
+  50% {
+    opacity: 0.34;
+  }
+}
+
+@keyframes emblem-rainbow-pulse {
+  0%, 100% {
+    opacity: 0.16;
+  }
+  50% {
+    opacity: 0.32;
+  }
+}
+
+@keyframes emblem-orbit-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes emblem-sheen {
+  0%, 58% {
+    transform: translateX(0px) skewX(-20deg);
+    opacity: 0;
+  }
+  65% {
+    opacity: 1;
+  }
+  86% {
+    transform: translateX(175px) skewX(-20deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(175px) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+.animate-emblem-twinkle-a {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: emblem-twinkle 2.2s ease-in-out infinite;
+}
+
+.animate-emblem-twinkle-b {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: emblem-twinkle 2.7s ease-in-out 0.65s infinite;
+}
+
+.animate-emblem-twinkle-c {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: emblem-twinkle 3.1s ease-in-out 1.25s infinite;
+}
+
+.animate-emblem-gold-pulse {
+  animation: emblem-gold-pulse 2.8s ease-in-out infinite;
+}
+
+.animate-emblem-rainbow-pulse {
+  animation: emblem-rainbow-pulse 3.2s ease-in-out infinite;
+}
+
+.animate-emblem-orbit-slow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: emblem-orbit-slow 18s linear infinite;
+}
+
+.animate-emblem-sheen {
+  animation: emblem-sheen 4.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -635,8 +728,23 @@
   .animate-avatar-dual-face-a,
   .animate-avatar-dual-face-b,
   .animate-avatar-dual-foil-overlay,
-  .animate-avatar-dual-foil-sweep {
+  .animate-avatar-dual-foil-sweep,
+  .animate-emblem-twinkle-a,
+  .animate-emblem-twinkle-b,
+  .animate-emblem-twinkle-c,
+  .animate-emblem-gold-pulse,
+  .animate-emblem-rainbow-pulse,
+  .animate-emblem-orbit-slow,
+  .animate-emblem-sheen {
     animation: none;
+  }
+  .animate-emblem-twinkle-a,
+  .animate-emblem-twinkle-b,
+  .animate-emblem-twinkle-c {
+    opacity: 0.85;
+  }
+  .animate-emblem-sheen {
+    opacity: 0;
   }
   .animate-avatar-dual-face-a {
     opacity: 1;
