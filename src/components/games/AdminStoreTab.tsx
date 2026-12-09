@@ -865,6 +865,7 @@ export function AdminStoreTab({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-96 overflow-y-auto pr-1">
           {auras.map((aura) => {
             const pres = getAuraPresentation(aura);
+            const isInboxExclusive = aura.showInStore === false;
             return (
               <div
                 key={aura.id}
@@ -875,40 +876,50 @@ export function AdminStoreTab({
               >
                 <div className="min-w-0">
                   <div className="font-display text-xs font-black truncate">{aura.name}</div>
-                  <div className="text-[10px] text-muted-foreground">🪙 {aura.priceCoins} moedas</div>
+                  <div className="text-[10px] text-muted-foreground">
+                    {isInboxExclusive
+                      ? "❄️ Exclusiva Correio / Natal (fora da Loja)"
+                      : `🪙 ${aura.priceCoins} moedas`}
+                  </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <Input
-                    key={`${aura.id}_${aura.priceCoins}`}
-                    type="number"
-                    min={1}
-                    defaultValue={aura.priceCoins}
-                    onBlur={(e) => {
-                      const v = Math.max(1, Math.floor(Number(e.target.value) || 1));
-                      if (v !== aura.priceCoins) void handleUpdateAura(aura.id, { priceCoins: v });
-                    }}
-                    className="h-7 w-16 rounded-lg text-[11px] text-center bg-background"
-                  />
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    onClick={() => void handleUpdateAura(aura.id, { featured: !aura.featured })}
-                    className={`h-7 w-7 rounded-lg ${aura.featured ? "text-amber-500" : "text-muted-foreground"}`}
-                    title="Destacar na loja"
-                  >
-                    <Star className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    onClick={() => void handleUpdateAura(aura.id, { enabled: !aura.enabled })}
-                    className="h-7 w-7 rounded-lg"
-                  >
-                    {aura.enabled ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                  </Button>
-                </div>
+                {isInboxExclusive ? (
+                  <span className="shrink-0 rounded-full border border-sky-400/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-extrabold text-sky-600 dark:text-sky-300">
+                    Só Correio
+                  </span>
+                ) : (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Input
+                      key={`${aura.id}_${aura.priceCoins}`}
+                      type="number"
+                      min={1}
+                      defaultValue={aura.priceCoins}
+                      onBlur={(e) => {
+                        const v = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                        if (v !== aura.priceCoins) void handleUpdateAura(aura.id, { priceCoins: v });
+                      }}
+                      className="h-7 w-16 rounded-lg text-[11px] text-center bg-background"
+                    />
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      onClick={() => void handleUpdateAura(aura.id, { featured: !aura.featured })}
+                      className={`h-7 w-7 rounded-lg ${aura.featured ? "text-amber-500" : "text-muted-foreground"}`}
+                      title="Destacar na loja"
+                    >
+                      <Star className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      onClick={() => void handleUpdateAura(aura.id, { enabled: !aura.enabled })}
+                      className="h-7 w-7 rounded-lg"
+                    >
+                      {aura.enabled ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                    </Button>
+                  </div>
+                )}
               </div>
             );
           })}

@@ -81,6 +81,8 @@ import {
 } from "@/lib/medals-catalog";
 import { resolveEquippedAura, resolveEquippedAvatar } from "@/lib/cosmetics-catalog";
 import { canAccessShopAndCustomization, canUseDefaultAvatar } from "@/lib/daily-rewards";
+import { shouldShowChristmasSnow } from "@/lib/seasonal-effects";
+import { ChristmasAuraLights, ChristmasSnowOverlay } from "./ChristmasEffects";
 import { getAuraPresentation, PlayerAvatarBadge } from "./PlayerAvatarBadge";
 import { loadSpecialEvents, loadRecurringEvents } from "@/lib/custom-events";
 import { ALL_GAME_IDS, GAME_NAMES } from "@/lib/game-storage";
@@ -618,6 +620,7 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
               : null;
             const cardAuraPres = getAuraPresentation(inspectedAura);
             const isMaxLevel = progress.level >= MAX_LEVEL;
+            const snowActive = shouldShowChristmasSnow(auth.adminConfig, auth.isAdmin, false);
             return (
             <div className="space-y-4">
           {/* Cabeçalho do Perfil Inspecionado (mesmo padrão do próprio perfil) */}
@@ -625,6 +628,10 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
             className={`relative mt-3 flex min-h-[8.75rem] flex-row items-center justify-between gap-3 sm:gap-4 rounded-3xl border-2 bg-card px-4 sm:px-5 pt-6 pb-5 sm:pb-6 shadow-sm transition-all ${cardAuraPres.className}`}
             style={cardAuraPres.style}
           >
+            {snowActive && (
+              <ChristmasSnowOverlay variant="card" className="absolute inset-x-0 top-0 z-10" />
+            )}
+            {inspectedAura?.kind === "christmas" && <ChristmasAuraLights variant="card" />}
             {/* Pílula Superior Centralizada sobre a Borda: NVL X (com Aura + Foil no Nível 10) */}
             <div
               className={`absolute -top-4 left-1/2 -translate-x-1/2 z-20 inline-flex items-center justify-center rounded-full border-2 border-primary/60 bg-card px-4 sm:px-5 py-1 shadow-md ${cardAuraPres.className}`}
@@ -652,6 +659,7 @@ export function PlayerInspectModal({ playerId, open, onOpenChange, onStudentUpda
                   secondaryAvatar={inspectedAv.secondaryAvatar}
                   color={inspectedAv.color}
                   aura={inspectedAura}
+                  snowActive={snowActive}
                   size="lg"
                 />
               ) : (

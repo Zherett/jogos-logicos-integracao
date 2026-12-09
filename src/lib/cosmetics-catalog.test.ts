@@ -5,6 +5,7 @@ import {
   AVATAR_BASIC_COLORS,
   buildLetterAvatarId,
   canUseDualAvatar,
+  CHRISTMAS_AURA_ID,
   DEFAULT_AURAS,
   DEFAULT_AVATARS,
   DEFAULT_AVATAR_COLOR,
@@ -113,12 +114,33 @@ describe("Catálogo de Cosméticos e Regras da Loja", () => {
     assert.equal(res.profile.unopenedPacks?.[pack.id], 2);
   });
 
-  it("inclui todas as 15 auras padrão (estáticas, pulsantes e bicolores)", () => {
+  it("inclui todas as 15 auras da loja + a Aura Especial de Natal (exclusiva de Correio)", () => {
     const auras = mergeWithDefaultAuras();
-    assert.equal(auras.length, 15);
+    assert.equal(auras.length, 16);
     assert.equal(auras.filter((a) => a.kind === "static").length, 5);
     assert.equal(auras.filter((a) => a.kind === "pulsing").length, 5);
     assert.equal(auras.filter((a) => a.kind === "bicolor").length, 5);
+    assert.equal(auras.filter((a) => a.kind === "christmas").length, 1);
+
+    const christmasAura = auras.find((a) => a.id === CHRISTMAS_AURA_ID)!;
+    assert.ok(christmasAura);
+    assert.equal(christmasAura.showInStore, false);
+
+    // Bloqueada para compra direta na Loja
+    const buyAttempt = purchaseStoreCosmetic({ coins: 1000 }, "aura", christmasAura);
+    assert.equal(buyAttempt.ok, false);
+    assert.equal(buyAttempt.profile.coins, 1000);
+
+    // Disponível para equipar após recolher pelo Correio (grantCosmeticToProfile)
+    const granted = grantCosmeticToProfile(
+      { coins: 100, unlockedAuras: [], equippedAuraId: CHRISTMAS_AURA_ID },
+      "aura",
+      CHRISTMAS_AURA_ID,
+    );
+    assert.equal(granted.alreadyOwned, false);
+    const resolved = resolveEquippedAura(granted.profile);
+    assert.equal(resolved?.id, CHRISTMAS_AURA_ID);
+    assert.equal(resolved?.kind, "christmas");
   });
 
   it("aloca itens iguais no mesmo slot com quantidade ilimitada e tipos diferentes em slots separados até 15", () => {

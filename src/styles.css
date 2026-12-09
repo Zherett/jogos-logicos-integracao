@@ -715,6 +715,94 @@
   animation: emblem-sheen 4.4s ease-in-out infinite;
 }
 
+/* Aura Especial de Natal (Borda de Neve Branco-Azulada + Pisca-Pisca Geométrico Lento) */
+@keyframes profile-aura-christmas {
+  0%, 100% {
+    box-shadow:
+      0 0 0 2.5px #f0f9ff,
+      0 0 12px 2px rgba(186, 230, 253, 0.85),
+      0 0 24px 4px rgba(56, 189, 248, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px #ffffff,
+      0 0 16px 3px rgba(224, 242, 254, 0.95),
+      0 0 28px 6px rgba(56, 189, 248, 0.62);
+  }
+}
+
+.animate-profile-aura-christmas {
+  animation: profile-aura-christmas 3.6s ease-in-out infinite;
+}
+
+@keyframes xmas-light-blink {
+  0%, 100% {
+    opacity: 0.22;
+    transform: scale(0.84);
+  }
+  45%, 60% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+.animate-xmas-light-1 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xmas-light-blink 3.4s ease-in-out infinite;
+}
+
+.animate-xmas-light-2 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xmas-light-blink 3.9s ease-in-out 1.15s infinite;
+}
+
+.animate-xmas-light-3 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xmas-light-blink 4.3s ease-in-out 2.25s infinite;
+}
+
+/* Neve Curta Sazonal com Dissipação em Alturas Variadas por Floco */
+@keyframes christmas-snow-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.85);
+  }
+  14% {
+    opacity: var(--snow-opacity, 0.7);
+  }
+  62% {
+    opacity: var(--snow-opacity, 0.7);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--snow-drift-x, 8px), var(--snow-fall-y, 110px), 0) scale(0.55);
+  }
+}
+
+.christmas-snow-flake {
+  position: absolute;
+  will-change: transform, opacity;
+  animation-name: christmas-snow-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.christmas-snow-dot {
+  border-radius: 9999px;
+  background: radial-gradient(circle, #ffffff 38%, #bae6fd 82%, transparent 100%);
+  box-shadow: 0 0 4px rgba(186, 230, 253, 0.75);
+}
+
+.christmas-snow-crystal {
+  border-radius: 1.5px;
+  background: linear-gradient(135deg, #ffffff 0%, #bae6fd 65%, #38bdf8 100%);
+  box-shadow: 0 0 5px rgba(125, 211, 252, 0.8);
+  clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -735,8 +823,21 @@
   .animate-emblem-gold-pulse,
   .animate-emblem-rainbow-pulse,
   .animate-emblem-orbit-slow,
-  .animate-emblem-sheen {
+  .animate-emblem-sheen,
+  .animate-profile-aura-christmas,
+  .animate-xmas-light-1,
+  .animate-xmas-light-2,
+  .animate-xmas-light-3,
+  .christmas-snow-flake {
     animation: none;
+  }
+  .christmas-snow-flake {
+    display: none;
+  }
+  .animate-xmas-light-1,
+  .animate-xmas-light-2,
+  .animate-xmas-light-3 {
+    opacity: 0.85;
   }
   .animate-emblem-twinkle-a,
   .animate-emblem-twinkle-b,

@@ -247,7 +247,7 @@ export function ShopModal({ open, onOpenChange }: ShopModalProps) {
   const auras = useMemo(
     () =>
       mergeWithDefaultAuras(auth.adminConfig.aurasCatalog).filter(
-        (a) => a.enabled && a.priceCoins > 0,
+        (a) => a.enabled && a.showInStore !== false && a.priceCoins > 0,
       ),
     [auth.adminConfig.aurasCatalog],
   );

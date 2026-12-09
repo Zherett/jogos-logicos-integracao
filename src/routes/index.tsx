@@ -7,6 +7,8 @@ import { loadUnlocked } from "@/lib/game-codes";
 import { usePlayerAuth } from "@/lib/player-auth";
 import { PlayerMenu } from "@/components/games/PlayerMenu";
 import { MedalUnlockNotification } from "@/components/games/MedalUnlockNotification";
+import { ChristmasSnowOverlay } from "@/components/games/ChristmasEffects";
+import { shouldShowChristmasSnow } from "@/lib/seasonal-effects";
 
 const PlayerAuthDialog = lazy(() =>
   import("@/components/games/PlayerAuthDialog").then((m) => ({ default: m.PlayerAuthDialog })),
@@ -631,15 +633,28 @@ function Index() {
   };
 
   const isInMatch = Boolean(activeX1Room) || view !== "menu";
+  const showHomeChristmasSnow = shouldShowChristmasSnow(
+    auth.adminConfig,
+    auth.isAdmin,
+    isInMatch,
+  );
 
   return (
-    <main
-      className={
-        isInMatch
-          ? "mx-auto max-w-5xl px-3 sm:px-4 py-2 sm:py-3"
-          : "mx-auto max-w-5xl px-3 sm:px-4 py-4 sm:py-6"
-      }
-    >
+    <div className="relative min-h-screen">
+      {/* Neve curta sazonal apenas na página inicial fora dos jogos (aba Jogos e aba Novidades) */}
+      {showHomeChristmasSnow && (
+        <ChristmasSnowOverlay
+          variant="page"
+          className="absolute inset-x-0 top-0 z-30"
+        />
+      )}
+      <main
+        className={
+          isInMatch
+            ? "mx-auto max-w-5xl px-3 sm:px-4 py-2 sm:py-3"
+            : "relative mx-auto max-w-5xl px-3 sm:px-4 py-4 sm:py-6"
+        }
+      >
       {/* Cabeçalho Unificado: exibido apenas fora das partidas (menu / código) para liberar espaço na tela */}
       {!isInMatch && (
         <div className="mb-3">
@@ -1022,5 +1037,6 @@ function Index() {
         </AlertDialogContent>
       </AlertDialog>
     </main>
+    </div>
   );
 }

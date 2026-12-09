@@ -30,6 +30,7 @@ import {
   BadgeDollarSign,
   Coins,
   Palette,
+  Snowflake,
 } from "lucide-react";
 import {
   canAccessDailyRoutine,
@@ -43,8 +44,14 @@ import { generateWeeklyMissions } from "@/lib/weekly-missions";
 import { canAccessPromoCodeRedeem } from "@/lib/promo-codes";
 import { loadSpecialEvents, loadRecurringEvents } from "@/lib/custom-events";
 import { resolveEquippedAura, resolveEquippedAvatar } from "@/lib/cosmetics-catalog";
+import {
+  normalizeChristmasSnowMode,
+  shouldShowChristmasSnow,
+  type ChristmasSnowMode,
+} from "@/lib/seasonal-effects";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ChristmasAuraLights, ChristmasSnowOverlay } from "./ChristmasEffects";
 import { getAuraPresentation, PlayerAvatarBadge } from "./PlayerAvatarBadge";
 
 const ShopModal = lazy(() =>
@@ -253,6 +260,42 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
   const showCoinsWallet = canViewCoinsWallet(profile, auth.isAdmin, auth.adminConfig);
   const showDefaultAvatar = canUseDefaultAvatar(profile, auth.isAdmin, auth.adminConfig);
   const showShopAndCosmetics = canAccessShopAndCustomization(profile, auth.isAdmin, auth.adminConfig);
+  const christmasSnowMode = normalizeChristmasSnowMode(
+    auth.adminConfig.rolloutFlags?.christmasSnowMode,
+  );
+  const showProfileSnow = shouldShowChristmasSnow(auth.adminConfig, auth.isAdmin, false);
+  const [savingSnowMode, setSavingSnowMode] = useState(false);
+  const [snowModeMsg, setSnowModeMsg] = useState<string | null>(null);
+
+  async function handleChangeChristmasSnowMode(nextMode: ChristmasSnowMode) {
+    if (!auth.isAdmin || savingSnowMode || nextMode === christmasSnowMode) return;
+    setSavingSnowMode(true);
+    setSnowModeMsg(null);
+    try {
+      await auth.updateAdminConfig(
+        {
+          ...auth.adminConfig,
+          rolloutFlags: {
+            ...(auth.adminConfig.rolloutFlags ?? {}),
+            christmasSnowMode: nextMode,
+          },
+        },
+        { domain: "routine" },
+      );
+      setSnowModeMsg(
+        nextMode === "off"
+          ? "Neve desativada."
+          : nextMode === "admin"
+            ? "Prévia ativa somente para o ADM."
+            : "Neve liberada para todos os usuários!",
+      );
+      onConfigChanged?.();
+    } catch {
+      setSnowModeMsg("Não foi possível salvar a configuração de neve no servidor.");
+    } finally {
+      setSavingSnowMode(false);
+    }
+  }
   const dailyClaimState = getDailyRewardClaimState(profile, todayKey);
   const currentCycleDay = dailyClaimState.currentDay;
   const pendingRoutineRewardsCount = useMemo(() => {
@@ -649,6 +692,7 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
                     secondaryAvatar={topEquippedAv.secondaryAvatar}
                     color={topEquippedAv.color}
                     aura={topEquippedAura}
+                    snowActive={showProfileSnow}
                     size="sm"
                   />
                   {profile && (
@@ -826,6 +870,13 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
                 className={`relative mt-3 w-full rounded-3xl border-2 bg-card px-4 sm:px-5 pt-6 pb-4 sm:pb-5 shadow-sm space-y-3.5 transition-all ${cardAuraPres.className}`}
                 style={cardAuraPres.style}
               >
+                    {showProfileSnow && (
+                      <ChristmasSnowOverlay
+                        variant="card"
+                        className="absolute inset-x-0 top-0 z-10"
+                      />
+                    )}
+                    {equippedAura?.kind === "christmas" && <ChristmasAuraLights variant="card" />}
                     {/* Pílula Superior Centralizada sobre a Borda: NVL X (com Aura + Foil no Nível 10) */}
                     <div
                       className={`absolute -top-4 left-1/2 -translate-x-1/2 z-20 inline-flex items-center justify-center rounded-full border-2 border-primary/60 bg-card px-4 sm:px-5 py-1 shadow-md ${cardAuraPres.className}`}
@@ -855,6 +906,7 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
                             secondaryAvatar={equippedAv.secondaryAvatar}
                             color={equippedAv.color}
                             aura={equippedAura}
+                            snowActive={showProfileSnow}
                             size="lg"
                           />
                         ) : (
@@ -1153,6 +1205,55 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
                       </button>
                     )}
               </div>
+
+              {/* Controle Sazonal Exclusivo do Perfil do ADM: Neve Curta de Natal */}
+              {auth.isAdmin && (
+                <div className="rounded-3xl border border-sky-400/35 bg-sky-500/5 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-display text-xs sm:text-sm font-black text-foreground">
+                      <Snowflake className="h-4 w-4 text-sky-400 shrink-0" />
+                      <span>Clima Sazonal: Neve Curta (ADM)</span>
+                    </div>
+                    <span className="rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-bold text-sky-600 dark:text-sky-300">
+                      Fora dos jogos
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Ativa a neve curta no topo da Página Inicial (Jogos e Novidades), no Ranking, no bloco do Perfil e nos avatares — nunca dentro das partidas e independente da Aura de Natal.
+                  </p>
+                  <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-border/70 bg-secondary/40 p-1">
+                    {(
+                      [
+                        { id: "off", label: "Desativada" },
+                        { id: "admin", label: "Prévia só ADM" },
+                        { id: "all", label: "Todos" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = christmasSnowMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={savingSnowMode}
+                          onClick={() => void handleChangeChristmasSnowMode(opt.id)}
+                          className={`rounded-xl px-2 py-1.5 text-[11px] font-extrabold transition-all cursor-pointer disabled:opacity-60 ${
+                            active
+                              ? "bg-sky-500 text-white shadow-xs"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {snowModeMsg && (
+                    <p className="text-[11px] font-bold text-sky-600 dark:text-sky-300">
+                      ❄️ {snowModeMsg}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Painel de Seleção Única de Escola, Série e Turma (Disponível APENAS se o jogador não selecionou na criação) */}
               {(() => {

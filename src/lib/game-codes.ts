@@ -294,6 +294,8 @@ export interface PlatformAdminConfig {
     enableCoinsWalletForStudents?: boolean;
     enableDefaultAvatarForStudents?: boolean;
     enableShopForStudents?: boolean;
+    /** Efeito sazonal de neve curta nas telas fora dos jogos ("off" | "admin" | "all") */
+    christmasSnowMode?: import("./seasonal-effects.ts").ChristmasSnowMode;
   };
   /** Modo de renovação da Temporada Ranqueada: mensal (dia 1º ao último dia do mês) ou dias fixos */
   rankedSeasonCycleMode?: "monthly" | "days";

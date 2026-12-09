@@ -29,6 +29,7 @@ import {
   type AvatarLetterVariant,
 } from "@/lib/cosmetics-catalog";
 import { GeometricAvatar } from "./GeometricAvatar";
+import { ChristmasAuraLights, ChristmasSnowOverlay } from "./ChristmasEffects";
 
 export function getAuraPresentation(aura?: AuraDefinition | null): {
   className: string;
@@ -38,6 +39,16 @@ export function getAuraPresentation(aura?: AuraDefinition | null): {
   const c1 = sanitizeHex6(aura.primaryColor, "#3b82f6");
   const c2 = sanitizeHex6(aura.secondaryColor, c1);
 
+  if (aura.kind === "christmas") {
+    return {
+      className: "animate-profile-aura-christmas",
+      style: {
+        "--aura-c1": "#f0f9ff",
+        "--aura-c2": "#38bdf8",
+        borderColor: "#e0f2fe",
+      } as CSSProperties,
+    };
+  }
   if (aura.kind === "bicolor") {
     return {
       className: "animate-profile-aura-bicolor",
@@ -249,6 +260,8 @@ interface PlayerAvatarBadgeProps {
   color?: string;
   paletteId?: string;
   aura?: AuraDefinition | null;
+  /** Ativa micro-neve curta dentro do quadrado do perfil (independente da aura) */
+  snowActive?: boolean;
   size?: "xs" | "sm" | "md" | "lg";
   className?: string;
 }
@@ -273,6 +286,7 @@ export function PlayerAvatarBadge({
   color = DEFAULT_AVATAR_COLOR,
   paletteId,
   aura,
+  snowActive = false,
   size = "md",
   className = "",
 }: PlayerAvatarBadgeProps) {
@@ -280,6 +294,7 @@ export function PlayerAvatarBadge({
   const safeColor = sanitizeHex6(color, DEFAULT_AVATAR_COLOR);
   const paletteRef = paletteId || safeColor;
   const safeAuraPrimary = aura ? sanitizeHex6(aura.primaryColor, "#3b82f6") : null;
+  const isChristmasAura = aura?.kind === "christmas";
   const hasDual = Boolean(secondaryAvatar && secondaryAvatar.id !== activeAvatar.id);
   const dims = SIZE_CLASSES[size];
   const auraPres = getAuraPresentation(aura);
@@ -311,6 +326,12 @@ export function PlayerAvatarBadge({
           letterClass={dims.letter}
           paletteRef={paletteRef}
         />
+        {snowActive && (
+          <ChristmasSnowOverlay variant="avatar" className="absolute inset-0 z-15" />
+        )}
+        {isChristmasAura && (
+          <ChristmasAuraLights variant="badge" compact={size === "xs" || size === "sm"} />
+        )}
       </div>
     );
   }
@@ -361,6 +382,14 @@ export function PlayerAvatarBadge({
           />
         </div>
       </div>
+
+      {snowActive && (
+        <ChristmasSnowOverlay variant="avatar" className="absolute inset-0 z-15" />
+      )}
+
+      {isChristmasAura && (
+        <ChristmasAuraLights variant="badge" compact={size === "xs" || size === "sm"} />
+      )}
 
       {/* Efeito Foil acionado logo ao completar cada giro */}
       <div

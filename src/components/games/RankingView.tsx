@@ -35,6 +35,8 @@ import {
 } from "@/lib/player-profile";
 import { StudentNameDisplay } from "./StudentNameDisplay";
 import { PlayerAvatarBadge } from "./PlayerAvatarBadge";
+import { ChristmasSnowOverlay } from "./ChristmasEffects";
+import { shouldShowChristmasSnow } from "@/lib/seasonal-effects";
 import { resolveEquippedAura, resolveEquippedAvatar } from "@/lib/cosmetics-catalog";
 import { canAccessShopAndCustomization, canUseDefaultAvatar } from "@/lib/daily-rewards";
 import { usePlayerAuth } from "@/lib/player-auth";
@@ -415,6 +417,7 @@ export function RankingView({ initialTab = "medalhas", onTabChange }: RankingVie
       ? new Date(cfg.scheduledResetAt)
       : null;
   const durationLabel = cfg.seasonDurationDays ? `Ciclo de ${cfg.seasonDurationDays} dias • ` : "";
+  const showRankingChristmasSnow = shouldShowChristmasSnow(auth.adminConfig, auth.isAdmin, false);
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col">
@@ -470,8 +473,15 @@ export function RankingView({ initialTab = "medalhas", onTabChange }: RankingVie
         </div>
       </header>
 
-      {/* Conteúdo Principal com Rolagem Nativa Fluida */}
-      <main className="mx-auto w-full max-w-4xl flex-1 px-3 sm:px-6 py-4 sm:py-6 space-y-4">
+      {/* Conteúdo Principal com Rolagem Nativa Fluida + Neve curta saindo abaixo da linha do cabeçalho */}
+      <div className="relative flex-1 w-full">
+        {showRankingChristmasSnow && (
+          <ChristmasSnowOverlay
+            variant="page"
+            className="absolute inset-x-0 top-0 z-30"
+          />
+        )}
+        <main className="relative mx-auto w-full max-w-4xl px-3 sm:px-6 py-4 sm:py-6 space-y-4">
         {scheduledDate && !Number.isNaN(scheduledDate.getTime()) && tab !== "torneio" && (
           <div className="flex items-center gap-2 rounded-2xl border border-accent/40 bg-accent/10 px-3.5 py-2 text-xs font-semibold text-foreground">
             <CalendarClock className="h-4 w-4 shrink-0 text-accent" />
@@ -1253,7 +1263,8 @@ export function RankingView({ initialTab = "medalhas", onTabChange }: RankingVie
             )}
           </div>
         )}
-      </main>
+        </main>
+      </div>
 
       {inspectPlayerId && (
         <Suspense fallback={null}>

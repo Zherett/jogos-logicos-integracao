@@ -19,8 +19,10 @@ import {
   isFixedPaletteGeometricAvatar,
   resolveGeometricPalette,
 } from "@/lib/geometric-avatars";
+import { shouldShowChristmasSnow } from "@/lib/seasonal-effects";
 import { usePlayerAuth } from "@/lib/player-auth";
 import { getActiveAccount, syncActiveProfileChangeToPlayFab } from "@/lib/playfab";
+import { ChristmasAuraLights, ChristmasSnowOverlay } from "./ChristmasEffects";
 import { getAuraPresentation, PlayerAvatarBadge } from "./PlayerAvatarBadge";
 
 interface CustomizeProfileModalProps {
@@ -97,6 +99,7 @@ export function CustomizeProfileModal({ open, onOpenChange }: CustomizeProfileMo
       : null;
   const previewAura = unlockedAuras.find((a) => a.id === selectedAuraId) ?? null;
   const previewCardAura = getAuraPresentation(previewAura);
+  const snowActive = shouldShowChristmasSnow(auth.adminConfig, auth.isAdmin, false);
   const activePaletteId = resolveGeometricPalette(selectedColor).id;
   const primaryIsFixedPalette = isFixedPaletteGeometricAvatar(previewAvatar?.geometricAvatarId);
   const secondaryIsFixedPalette = isFixedPaletteGeometricAvatar(
@@ -207,14 +210,19 @@ export function CustomizeProfileModal({ open, onOpenChange }: CustomizeProfileMo
 
           {/* Prévia ao vivo com Aura na borda */}
           <div
-            className={`flex items-center gap-3.5 rounded-3xl border-2 bg-card p-3.5 transition-all ${previewCardAura.className}`}
+            className={`relative flex items-center gap-3.5 rounded-3xl border-2 bg-card p-3.5 transition-all ${previewCardAura.className}`}
             style={previewCardAura.style}
           >
+            {snowActive && (
+              <ChristmasSnowOverlay variant="card" className="absolute inset-x-0 top-0 z-10" />
+            )}
+            {previewAura?.kind === "christmas" && <ChristmasAuraLights variant="card" />}
             <PlayerAvatarBadge
               avatar={previewAvatar}
               secondaryAvatar={previewSecondaryAvatar}
               color={selectedColor}
               aura={previewAura}
+              snowActive={snowActive}
               size="lg"
             />
             <div className="min-w-0">

@@ -167,7 +167,9 @@ export function buildDefaultLetterAvatars(): AvatarDefinition[] {
   return list;
 }
 
-export type AuraKind = "static" | "pulsing" | "bicolor";
+export type AuraKind = "static" | "pulsing" | "bicolor" | "christmas";
+
+export const CHRISTMAS_AURA_ID = "aura_natal_neve";
 
 export interface AuraDefinition {
   id: string;
@@ -178,6 +180,8 @@ export interface AuraDefinition {
   secondaryColor?: string;
   priceCoins: number;
   featured?: boolean;
+  /** Quando false, não aparece na Loja (exclusiva de Correio/Eventos), mas pode ser enviada e equipada */
+  showInStore?: boolean;
   enabled: boolean;
   isDefault?: boolean;
 }
@@ -528,6 +532,20 @@ export const DEFAULT_AURAS: readonly AuraDefinition[] = [
     enabled: true,
     isDefault: true,
   },
+  // Especiais de Evento / Correio (fora da Loja)
+  {
+    id: CHRISTMAS_AURA_ID,
+    name: "Aura Neve Natalina",
+    description: "Borda de neve branco-azulada com pisca-pisca geométricos lentos. Exclusiva de Correio/Natal.",
+    kind: "christmas",
+    primaryColor: "#f8fafc",
+    secondaryColor: "#38bdf8",
+    priceCoins: 350,
+    featured: false,
+    showInStore: false,
+    enabled: true,
+    isDefault: true,
+  },
 ];
 
 const MAX_DATA_IMAGE_URL_CHARS = 16_000;
@@ -681,7 +699,8 @@ export function extractCustomAurasForStorage(allAuras: AuraDefinition[]): AuraDe
       au.description !== def.description ||
       au.kind !== def.kind ||
       au.primaryColor !== def.primaryColor ||
-      (au.secondaryColor ?? "") !== (def.secondaryColor ?? "");
+      (au.secondaryColor ?? "") !== (def.secondaryColor ?? "") ||
+      (au.showInStore !== false) !== (def.showInStore !== false);
     if (changed) {
       result.push(au);
     }
@@ -976,10 +995,10 @@ export function grantCosmeticToProfile<T extends CosmeticProfileSlice>(
 export function purchaseStoreCosmetic<T extends CosmeticProfileSlice>(
   profile: T,
   kind: CosmeticKind,
-  item: { id: string; name: string; priceCoins: number; enabled?: boolean },
+  item: { id: string; name: string; priceCoins: number; enabled?: boolean; showInStore?: boolean },
   purchasedAtIso?: string,
 ): { ok: boolean; error?: string; profile: T; pricePaid: number } {
-  if (item.enabled === false) {
+  if (item.enabled === false || item.showInStore === false) {
     return { ok: false, error: "Este item não está disponível na loja no momento.", profile, pricePaid: 0 };
   }
   const unlocked = kind === "avatar" ? getUnlockedAvatarIds(profile) : getUnlockedAuraIds(profile);

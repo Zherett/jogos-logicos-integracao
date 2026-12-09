@@ -79,7 +79,10 @@ export function ItemRewardPicker({
       ...auras.map((a) => ({
         id: a.id,
         name: a.name,
-        subtitle: "Aura do Perfil",
+        subtitle:
+          a.showInStore === false
+            ? "Aura Especial • Exclusiva Correio"
+            : "Aura do Perfil",
         cosmeticKind: "aura" as const,
       })),
     ];
