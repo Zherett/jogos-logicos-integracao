@@ -116,6 +116,7 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
     () => initialRoom.status === "finished" && Boolean(initialRoom.forfeitByPlayerId),
   );
   const finalVerificationStartedRef = useRef(false);
+  const timeoutConsolidatedRef = useRef(false);
   const timeoutTriggeredRef = useRef(false);
   const raceLockRef = useRef(false);
   const minadoAnswerLockRef = useRef(false);
@@ -150,9 +151,9 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
     }
   }, [room.gameId, room.seed, me.correct, me.wrong]);
 
-  // Feedback visual e sonoro quando o OPONENTE acerta um golpe ou Super Raio na Batalha de Robôs
+  // Feedback visual e sonoro quando o OPONENTE acerta um golpe ou Super Raio na Batalha de Robôs (inclusive no golpe final KO)
   useEffect(() => {
-    if (room.gameId !== "rpg" || room.status !== "playing") {
+    if (room.gameId !== "rpg" || (room.status !== "playing" && room.status !== "finished")) {
       prevMyHpRef.current = me.hp;
       return;
     }
@@ -391,10 +392,16 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
       if (rem <= 0 && !timeoutTriggeredRef.current) {
         timeoutTriggeredRef.current = true;
         setIsConsolidatingFinal(true);
-        void consolidateAndFinishX1ByTimeout(room.code, myId).then((finishedRoom) => {
-          setIsConsolidatingFinal(false);
-          if (finishedRoom) setRoom({ ...finishedRoom });
-        });
+        void consolidateAndFinishX1ByTimeout(room.code, myId)
+          .then((finishedRoom) => {
+            timeoutConsolidatedRef.current = true;
+            setIsConsolidatingFinal(false);
+            if (finishedRoom) setRoom({ ...finishedRoom });
+          })
+          .catch(() => {
+            timeoutConsolidatedRef.current = true;
+            setIsConsolidatingFinal(false);
+          });
       }
     };
 
@@ -523,27 +530,41 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
   }, [room.status, room.code, onExitX1]);
 
   // Consolidação anti-split-brain ao entrar em "finished": sincroniza últimos eventos/respostas
-  // antes de exibir o vencedor definitivo e gravar XP/vitórias no PlayFab
+  // antes de exibir o vencedor definitivo e gravar XP/vitórias no PlayFab.
+  // Pula espera duplicada se já passou por `consolidateAndFinishX1ByTimeout` ou forfeit, e possui teto de 3.5s
+  // + fallback de erro para nunca travar em "Apurando Placar Oficial...".
   useEffect(() => {
     if (room.status !== "finished") {
       finalVerificationStartedRef.current = false;
+      timeoutConsolidatedRef.current = false;
       setFinalResultVerified(false);
       return;
     }
-    if (room.forfeitByPlayerId) {
+    if (room.forfeitByPlayerId || timeoutConsolidatedRef.current) {
       setFinalResultVerified(true);
       return;
     }
     if (finalVerificationStartedRef.current) return;
     finalVerificationStartedRef.current = true;
     let active = true;
-    void consolidateX1FinishedMatch(room.code, myId, 1200).then((verifiedRoom) => {
-      if (!active) return;
-      if (verifiedRoom) setRoom({ ...verifiedRoom });
-      setFinalResultVerified(true);
-    });
+    const hardTimeoutId = window.setTimeout(() => {
+      if (active) setFinalResultVerified(true);
+    }, 3500);
+    void consolidateX1FinishedMatch(room.code, myId, 1200)
+      .then((verifiedRoom) => {
+        if (!active) return;
+        if (verifiedRoom) setRoom({ ...verifiedRoom });
+      })
+      .catch(() => {
+        /* fallback seguro abaixo */
+      })
+      .finally(() => {
+        window.clearTimeout(hardTimeoutId);
+        if (active) setFinalResultVerified(true);
+      });
     return () => {
       active = false;
+      window.clearTimeout(hardTimeoutId);
     };
   }, [room.status, room.code, room.forfeitByPlayerId, myId]);
 

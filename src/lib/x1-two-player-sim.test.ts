@@ -3,15 +3,16 @@ import assert from "node:assert/strict";
 import { resetOfficialClockForTests } from "./official-time.ts";
 import { getX1ArenaTheme } from "./x1-arenas.ts";
 import {
-  __setX1ServerClockOffsetForTests,
   confirmX1HostReady,
   consolidateAndFinishX1ByTimeout,
   consolidateX1FinishedMatch,
   createX1Room,
+  forfeitX1DisconnectedOpponent,
   getX1LobbySnapshot,
   getX1Room,
   getX1ServerNow,
   joinX1RoomAsync,
+  mergeX1RoomStates,
   openX1MinadoCard,
   startX1MatchAfterCountdown,
   submitX1RobotClashAnswer,
@@ -21,7 +22,9 @@ import {
   touchX1MatchHeartbeat,
   updateX1PlayerProgress,
   X1_COUNTDOWN_DURATION_SEC,
+  X1_MATCH_DISCONNECT_TIMEOUT_MS,
   X1_MINADO_TURN_SELECT_TIMEOUT_SEC,
+  type X1Room,
 } from "./x1-challenge.ts";
 
 const SESSION_KEY = "desafios-playfab-session-v1";
@@ -674,5 +677,258 @@ describe("Simulação End-to-End de Dois Jogadores Distintos no Modo X1 Online",
       Math.abs(afterSync - serverUtcMs) < 1_000,
       `getX1ServerNow() deve alinhar ao servidor após GetTime (esperado ~${serverUtcMs}, recebido ${afterSync})`,
     );
+  });
+
+  it("7. REGRESSÃO-01: W.O. por desconexão (45s) funciona mesmo após o oponente ter enviado heartbeats anteriores", async () => {
+    const created = await asDevice(hostDevice, async () => {
+      const r = createX1Room({
+        host: { playerId: hostDevice.playerId, nick: hostDevice.nick, school: hostDevice.school, level: 7 },
+        gameId: "logica",
+      });
+      await syncX1WithPlayFabCloud(r.code);
+      return r;
+    });
+    await asDevice(guestDevice, () =>
+      joinX1RoomAsync({
+        code: created.code,
+        guest: { playerId: guestDevice.playerId, nick: guestDevice.nick, school: guestDevice.school, level: 7 },
+      }),
+    );
+    await asDevice(hostDevice, async () => {
+      await syncX1WithPlayFabCloud(created.code);
+      await confirmX1HostReady(created.code);
+    });
+    await asDevice(guestDevice, () => syncX1WithPlayFabCloud(created.code));
+    advanceRealTime(X1_COUNTDOWN_DURATION_SEC * 1000 + 100);
+    await asDevice(hostDevice, () => startX1MatchAfterCountdown(created.code));
+    await asDevice(guestDevice, () => startX1MatchAfterCountdown(created.code));
+
+    // Aos 5s de partida, Guest envia 1 heartbeat e depois DESCONECTA completamente
+    advanceRealTime(5_000);
+    await asDevice(guestDevice, async () => {
+      touchX1MatchHeartbeat(created.code, guestDevice.playerId);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+
+    // Host sincroniza e observa esse heartbeat (persiste lastSeenAt do Guest localmente!)
+    await asDevice(hostDevice, () => syncX1WithPlayFabCloud(created.code));
+
+    // Passam 20s -> Host faz vários syncs da nuvem (onde o GuestState antigo ainda está gravado)
+    advanceRealTime(20_000);
+    await asDevice(hostDevice, async () => {
+      await syncX1WithPlayFabCloud(created.code);
+      const stillActive = forfeitX1DisconnectedOpponent(created.code, hostDevice.playerId, X1_MATCH_DISCONNECT_TIMEOUT_MS);
+      assert.equal(stillActive, null, "Não deve dar W.O. antes de 45s sem novo pulso");
+    });
+
+    // Passam mais 27s (total 47s sem novo heartbeat do Guest) -> Host faz mais um sync e checa W.O.
+    advanceRealTime(27_000);
+    const woRoom = await asDevice(hostDevice, async () => {
+      await syncX1WithPlayFabCloud(created.code);
+      return forfeitX1DisconnectedOpponent(created.code, hostDevice.playerId, X1_MATCH_DISCONNECT_TIMEOUT_MS);
+    });
+    assert.ok(woRoom, "W.O. deve disparar após 45s reais sem novo heartbeat mesmo com syncs periódicos da nuvem");
+    assert.equal(woRoom!.status, "finished");
+    assert.equal(woRoom!.winnerId, hostDevice.playerId);
+    assert.equal(woRoom!.forfeitByPlayerId, guestDevice.playerId);
+  });
+
+  it("8. REGRESSÃO-02 & NOVO-03: sala desaparece do Lobby ao entrar o Guest e polling roomOnly de espera não trafega LobbySnapshot", async () => {
+    const created = await asDevice(hostDevice, async () => {
+      const r = createX1Room({
+        host: { playerId: hostDevice.playerId, nick: hostDevice.nick, school: hostDevice.school, level: 7 },
+        gameId: "rpg",
+      });
+      await syncX1WithPlayFabCloud(r.code);
+      return r;
+    });
+
+    // Polling rápido de espera (`roomOnly: true`) NÃO pode consultar nem gravar X1_LOBBY_SEMED_V2
+    const callsBeforeWaitPoll = pf.calls.length;
+    await asDevice(hostDevice, () => syncX1WithPlayFabCloud(created.code, { roomOnly: true }));
+    const lobbyCallsDuringRoomOnly = pf.calls
+      .slice(callsBeforeWaitPoll)
+      .filter((c) => c.groupId === "X1_LOBBY_SEMED_V2");
+    assert.equal(lobbyCallsDuringRoomOnly.length, 0, "roomOnly=true não deve trafegar LobbySnapshot");
+
+    // Antes de o Guest entrar, um 3º observador vê a sala aberta no Lobby
+    const viewerDevice: SimulatedDevice = {
+      name: "Terceiro Aluno",
+      playerId: "viewer_carlos",
+      nick: "CarlosObs",
+      school: "Escola C",
+      ticket: "TK_HOST",
+      clockSkewMs: 0,
+      storage: createMemoryStorage(),
+    };
+    viewerDevice.storage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ playerId: viewerDevice.playerId, sessionTicket: viewerDevice.ticket }),
+    );
+    const beforeJoinSnap = await asDevice(viewerDevice, async () => {
+      await syncX1WithPlayFabCloud(null);
+      return getX1LobbySnapshot(viewerDevice.playerId, viewerDevice.nick);
+    });
+    assert.equal(beforeJoinSnap.openRooms.some((r) => r.code === created.code), true);
+
+    // Guest entra na sala -> LobbySnapshot deve ser atualizado 1 vez removendo a sala das abertas!
+    await asDevice(guestDevice, () =>
+      joinX1RoomAsync({
+        code: created.code,
+        guest: { playerId: guestDevice.playerId, nick: guestDevice.nick, school: guestDevice.school, level: 7 },
+      }),
+    );
+
+    const afterJoinSnap = await asDevice(viewerDevice, async () => {
+      await syncX1WithPlayFabCloud(null);
+      return getX1LobbySnapshot(viewerDevice.playerId, viewerDevice.nick);
+    });
+    assert.equal(
+      afterJoinSnap.openRooms.some((r) => r.code === created.code),
+      false,
+      "Sala em countdown não pode permanecer listada como aberta no Lobby",
+    );
+  });
+
+  it("9. NOVO-02: conflito de KO fantasma no RPG usa linha do tempo cronológica real (sortedEvents) em vez de finishedAtServerMs", () => {
+    const baseRoom: X1Room = {
+      code: "7788",
+      matchInstanceId: "inst_rpg_conflict",
+      gameId: "rpg",
+      status: "finished",
+      seed: 4242,
+      createdAt: serverUtcMs,
+      startedAt: serverUtcMs,
+      startedAtServerMs: serverUtcMs,
+      finishedAt: serverUtcMs + 9500,
+      finishedAtServerMs: serverUtcMs + 9500,
+      durationSec: 300,
+      blueShare: 100,
+      winnerId: "host_joao",
+      host: {
+        playerId: "host_joao",
+        nick: "JoaoAzul",
+        school: "Escola A",
+        level: 7,
+        score: 65,
+        correct: 3,
+        wrong: 0,
+        hp: 5,
+        maxHp: 5,
+        finished: false,
+        updatedAt: serverUtcMs + 9500,
+      },
+      guest: {
+        playerId: "guest_maria",
+        nick: "MariaVermelha",
+        school: "Escola B",
+        level: 7,
+        score: 0,
+        correct: 0,
+        wrong: 0,
+        hp: 0,
+        maxHp: 5,
+        finished: false,
+        updatedAt: serverUtcMs,
+      },
+      // Host achou que deu Super Raio em t=9.5s (50->68->86->104 KO) sem saber que Guest já havia acertado em t=1s, 2s, 3s!
+      rpgEvents: [
+        { id: "host:1", role: "host", seq: 1, isCorrect: true, serverTs: serverUtcMs + 8_000 },
+        { id: "host:2", role: "host", seq: 2, isCorrect: true, serverTs: serverUtcMs + 9_000 },
+        { id: "host:3", role: "host", seq: 3, isCorrect: true, serverTs: serverUtcMs + 9_500 },
+      ],
+    };
+
+    // Guest deu KO LEGÍTIMO muito antes (t=1s, 2s, 3s -> 50->32->14->-4 SUPER RAIO, Host HP=0!),
+    // mesmo que seu finishedAtServerMs tenha sido carimbado tardiamente em t=10s por atraso de rede!
+    const guestRealKo: X1Room = {
+      ...structuredClone(baseRoom),
+      finishedAt: serverUtcMs + 10_000,
+      finishedAtServerMs: serverUtcMs + 10_000,
+      blueShare: 0,
+      winnerId: "guest_maria",
+      host: { ...baseRoom.host, hp: 0, score: 0, correct: 0 },
+      guest: { ...baseRoom.guest!, hp: 5, score: 65, correct: 3 },
+      rpgEvents: [
+        { id: "guest:1", role: "guest", seq: 1, isCorrect: true, serverTs: serverUtcMs + 1_000 },
+        { id: "guest:2", role: "guest", seq: 2, isCorrect: true, serverTs: serverUtcMs + 2_000 },
+        { id: "guest:3", role: "guest", seq: 3, isCorrect: true, serverTs: serverUtcMs + 3_000 },
+      ],
+    };
+
+    const mergedFromHost = mergeX1RoomStates(baseRoom, guestRealKo, serverUtcMs + 10_500);
+    const mergedFromGuest = mergeX1RoomStates(guestRealKo, baseRoom, serverUtcMs + 10_500);
+
+    // Ambos DEVEM convergir para o KO legítimo do Guest (t=1s..3s), descartando o KO fantasma do Host!
+    assert.equal(mergedFromHost.winnerId, "guest_maria");
+    assert.equal(mergedFromGuest.winnerId, "guest_maria");
+    assert.equal(mergedFromHost.host.hp, 0);
+    assert.equal(mergedFromGuest.host.hp, 0);
+  });
+
+  it("10. NOVO-04: sanitização anti-cheat bloqueia placar forjado (score: 9999) na Corrida de Pontos", async () => {
+    const created = await asDevice(hostDevice, async () => {
+      const r = createX1Room({
+        host: { playerId: hostDevice.playerId, nick: hostDevice.nick, school: hostDevice.school, level: 7 },
+        gameId: "logica",
+      });
+      await syncX1WithPlayFabCloud(r.code);
+      return r;
+    });
+    await asDevice(guestDevice, () =>
+      joinX1RoomAsync({
+        code: created.code,
+        guest: { playerId: guestDevice.playerId, nick: guestDevice.nick, school: guestDevice.school, level: 7 },
+      }),
+    );
+    await asDevice(hostDevice, async () => {
+      await syncX1WithPlayFabCloud(created.code);
+      await confirmX1HostReady(created.code);
+    });
+    await asDevice(guestDevice, () => syncX1WithPlayFabCloud(created.code));
+    advanceRealTime(X1_COUNTDOWN_DURATION_SEC * 1000 + 100);
+    await asDevice(hostDevice, () => startX1MatchAfterCountdown(created.code));
+    await asDevice(guestDevice, () => startX1MatchAfterCountdown(created.code));
+
+    // Host joga honestamente: 4 acertos = 60 pts
+    await asDevice(hostDevice, async () => {
+      updateX1PlayerProgress({
+        code: created.code,
+        playerId: hostDevice.playerId,
+        score: 60,
+        correct: 4,
+        wrong: 0,
+        currentQuestionIdx: 4,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+    });
+
+    // Simula ataque: Guest injeta score=9999 com apenas 2 acertos diretamente na chave GuestState no PlayFab!
+    const roomGroup = pf.groups.get(`x1_room_${created.code.toLowerCase()}`)!;
+    const currentCloudRoom = JSON.parse(roomGroup.data.get("Room")!.Value) as X1Room;
+    roomGroup.data.set("GuestState", {
+      LastUpdated: new Date(serverUtcMs).toISOString(),
+      Value: JSON.stringify({
+        matchInstanceId: currentCloudRoom.matchInstanceId,
+        role: "guest",
+        side: {
+          ...currentCloudRoom.guest!,
+          score: 9999,
+          correct: 2,
+          wrong: 0,
+          currentQuestionIdx: 2,
+        },
+        revision: 999,
+        updatedAtServerMs: serverUtcMs,
+      }),
+    });
+
+    // Host sincroniza da nuvem -> placar forjado do Guest deve ser cravado no teto legítimo (2 * 15 = 30 pts)!
+    const hostView = await asDevice(hostDevice, async () => {
+      await syncX1WithPlayFabCloud(created.code);
+      return getX1Room(created.code)!;
+    });
+    assert.equal(hostView.guest?.score, 30, "Placar forjado deve ser limitado a correct * 15");
+    assert.equal(hostView.host.score, 60);
   });
 });

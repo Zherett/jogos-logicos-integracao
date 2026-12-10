@@ -1218,14 +1218,44 @@ function markOpponentObserved(code: string, playerId: string | undefined, at: nu
   localOppObservedAt.set(`${code}:${playerId}`, at);
 }
 
+const X1_SCORE_RACE_MAX_POINTS_PER_Q = 15;
+
+function sanitizeScoreRaceSide(side: X1PlayerSideState, maxQuestions: number): X1PlayerSideState {
+  const safeMaxQ = Math.max(1, Math.min(100, Math.floor(maxQuestions || 25)));
+  const safeCorrect = Math.max(0, Math.min(safeMaxQ, Math.floor(Number.isFinite(side.correct) ? side.correct : 0)));
+  const safeWrong = Math.max(
+    0,
+    Math.min(safeMaxQ - safeCorrect, Math.floor(Number.isFinite(side.wrong) ? side.wrong : 0)),
+  );
+  const maxAllowedScore = safeCorrect * X1_SCORE_RACE_MAX_POINTS_PER_Q;
+  const rawScore = Number.isFinite(side.score) ? Math.floor(side.score) : 0;
+  const safeScore = Math.max(0, Math.min(maxAllowedScore, rawScore));
+  const answeredTotal = safeCorrect + safeWrong;
+  const rawIdx =
+    typeof side.currentQuestionIdx === "number" && Number.isFinite(side.currentQuestionIdx)
+      ? Math.floor(side.currentQuestionIdx)
+      : answeredTotal;
+  const safeIdx = Math.max(answeredTotal, Math.min(safeMaxQ, rawIdx));
+  return {
+    ...side,
+    score: safeScore,
+    correct: safeCorrect,
+    wrong: safeWrong,
+    currentQuestionIdx: safeIdx,
+  };
+}
+
 function mergeScoreRaceSides(base: X1Room, local: X1Room, remote: X1Room, now: number) {
   if (!local.guest || !remote.guest || !base.guest) return;
-  const localHostProgress = (local.host.correct + local.host.wrong) * 1000 + (local.host.currentQuestionIdx ?? 0);
-  const remoteHostProgress = (remote.host.correct + remote.host.wrong) * 1000 + (remote.host.currentQuestionIdx ?? 0);
+  const maxQ = Math.max(25, base.questionList?.length ?? local.questionList?.length ?? remote.questionList?.length ?? 25);
+  const lHost = sanitizeScoreRaceSide(local.host, maxQ);
+  const rHost = sanitizeScoreRaceSide(remote.host, maxQ);
+  const localHostProgress = (lHost.correct + lHost.wrong) * 1000 + (lHost.currentQuestionIdx ?? 0);
+  const remoteHostProgress = (rHost.correct + rHost.wrong) * 1000 + (rHost.currentQuestionIdx ?? 0);
   const pickRemoteHost =
     remoteHostProgress > localHostProgress ||
-    (remoteHostProgress === localHostProgress && Boolean(remote.host.finished) && !local.host.finished);
-  base.host = structuredClone(pickRemoteHost ? remote.host : local.host);
+    (remoteHostProgress === localHostProgress && Boolean(rHost.finished) && !lHost.finished);
+  base.host = structuredClone(pickRemoteHost ? rHost : lHost);
   if (local.host.finished || remote.host.finished) {
     base.host.finished = true;
     const hFin = [local.host.finishedAtServerMs, remote.host.finishedAtServerMs].filter(
@@ -1236,12 +1266,14 @@ function mergeScoreRaceSides(base: X1Room, local: X1Room, remote: X1Room, now: n
   base.host.avatar = local.host.avatar ?? remote.host.avatar;
   base.host.lastSeenAt = Math.max(local.host.lastSeenAt ?? 0, remote.host.lastSeenAt ?? 0) || undefined;
 
-  const localGuestProgress = (local.guest.correct + local.guest.wrong) * 1000 + (local.guest.currentQuestionIdx ?? 0);
-  const remoteGuestProgress = (remote.guest.correct + remote.guest.wrong) * 1000 + (remote.guest.currentQuestionIdx ?? 0);
+  const lGuest = sanitizeScoreRaceSide(local.guest, maxQ);
+  const rGuest = sanitizeScoreRaceSide(remote.guest, maxQ);
+  const localGuestProgress = (lGuest.correct + lGuest.wrong) * 1000 + (lGuest.currentQuestionIdx ?? 0);
+  const remoteGuestProgress = (rGuest.correct + rGuest.wrong) * 1000 + (rGuest.currentQuestionIdx ?? 0);
   const pickRemoteGuest =
     remoteGuestProgress > localGuestProgress ||
-    (remoteGuestProgress === localGuestProgress && Boolean(remote.guest.finished) && !local.guest.finished);
-  base.guest = structuredClone(pickRemoteGuest ? remote.guest : local.guest);
+    (remoteGuestProgress === localGuestProgress && Boolean(rGuest.finished) && !lGuest.finished);
+  base.guest = structuredClone(pickRemoteGuest ? rGuest : lGuest);
   if (local.guest.finished || remote.guest.finished) {
     base.guest.finished = true;
     const gFin = [local.guest.finishedAtServerMs, remote.guest.finishedAtServerMs].filter(
@@ -1298,19 +1330,19 @@ function mergeRpgSides(
       return a.id.localeCompare(b.id);
     });
 
-    const bothFinishedConsensus =
+    // Congela vencedor APENAS em W.O. explícito ou quando ambos os lados já concordaram no MESMO vencedor;
+    // se houver conflito entre vencedores locais (ex.: KO fantasma em estado desatualizado), a re-simulação
+    // cronológica determinística de `sortedEvents` é a única fonte da verdade!
+    const bothAgreedSameWinner =
       local.status === "finished" &&
       remote.status === "finished" &&
       Boolean(local.winnerId) &&
-      Boolean(remote.winnerId);
+      local.winnerId === remote.winnerId;
     const frozenWinner =
       local.forfeitByPlayerId || remote.forfeitByPlayerId
         ? (local.winnerId ?? remote.winnerId)
-        : bothFinishedConsensus
-          ? ((local.finishedAtServerMs ?? local.finishedAt ?? Infinity) <=
-            (remote.finishedAtServerMs ?? remote.finishedAt ?? Infinity)
-              ? local.winnerId
-              : remote.winnerId)
+        : bothAgreedSameWinner
+          ? local.winnerId
           : null;
 
     const guestSeed = base.guest ?? local.guest ?? remote.guest;
@@ -1935,7 +1967,9 @@ function saveStore(store: X1LobbyStore, markDirty = true) {
 const createdSharedGroups = new Set<string>();
 let inFlightCloudSyncPromise: Promise<void> | null = null;
 let queuedSyncRoomCode: string | null | undefined = undefined;
+let queuedSyncRoomOnly = true;
 let lastLobbyCloudSyncAt = 0;
+let forceNextLobbySync = false;
 
 interface X1SideCloudSnapshot {
   matchInstanceId?: string;
@@ -1980,21 +2014,24 @@ function hydrateRemoteRoomWithSideStates(
           room.host.lastSeenAt = Math.max(room.host.lastSeenAt ?? 0, snap.side.lastSeenAt ?? 0) || undefined;
           return;
         }
+        const isScoreRace = room.gameId !== "rpg";
+        const maxQ = Math.max(25, room.questionList?.length ?? 25);
+        const safeSnapSide = isScoreRace ? sanitizeScoreRaceSide(snap.side, maxQ) : snap.side;
         const curProg = (room.host.correct + room.host.wrong) * 1000 + (room.host.currentQuestionIdx ?? 0);
-        const snapProg = (snap.side.correct + snap.side.wrong) * 1000 + (snap.side.currentQuestionIdx ?? 0);
+        const snapProg = (safeSnapSide.correct + safeSnapSide.wrong) * 1000 + (safeSnapSide.currentQuestionIdx ?? 0);
         if (
           snapProg > curProg ||
-          (snapProg === curProg && Boolean(snap.side.finished) && !room.host.finished) ||
-          (snap.side.lastSeenAt ?? 0) > (room.host.lastSeenAt ?? 0)
+          (snapProg === curProg && Boolean(safeSnapSide.finished) && !room.host.finished) ||
+          (safeSnapSide.lastSeenAt ?? 0) > (room.host.lastSeenAt ?? 0)
         ) {
-          if (snapProg > curProg || (snapProg === curProg && Boolean(snap.side.finished) && !room.host.finished)) {
+          if (snapProg > curProg || (snapProg === curProg && Boolean(safeSnapSide.finished) && !room.host.finished)) {
             room.host = {
               ...room.host,
-              ...snap.side,
-              avatar: snap.side.avatar ?? room.host.avatar,
+              ...safeSnapSide,
+              avatar: safeSnapSide.avatar ?? room.host.avatar,
             };
           } else {
-            room.host.lastSeenAt = Math.max(room.host.lastSeenAt ?? 0, snap.side.lastSeenAt ?? 0);
+            room.host.lastSeenAt = Math.max(room.host.lastSeenAt ?? 0, safeSnapSide.lastSeenAt ?? 0);
           }
         }
       } else if (snap.role === "guest" && room.guest) {
@@ -2003,21 +2040,24 @@ function hydrateRemoteRoomWithSideStates(
           room.guest.lastSeenAt = Math.max(room.guest.lastSeenAt ?? 0, snap.side.lastSeenAt ?? 0) || undefined;
           return;
         }
+        const isScoreRace = room.gameId !== "rpg";
+        const maxQ = Math.max(25, room.questionList?.length ?? 25);
+        const safeSnapSide = isScoreRace ? sanitizeScoreRaceSide(snap.side, maxQ) : snap.side;
         const curProg = (room.guest.correct + room.guest.wrong) * 1000 + (room.guest.currentQuestionIdx ?? 0);
-        const snapProg = (snap.side.correct + snap.side.wrong) * 1000 + (snap.side.currentQuestionIdx ?? 0);
+        const snapProg = (safeSnapSide.correct + safeSnapSide.wrong) * 1000 + (safeSnapSide.currentQuestionIdx ?? 0);
         if (
           snapProg > curProg ||
-          (snapProg === curProg && Boolean(snap.side.finished) && !room.guest.finished) ||
-          (snap.side.lastSeenAt ?? 0) > (room.guest.lastSeenAt ?? 0)
+          (snapProg === curProg && Boolean(safeSnapSide.finished) && !room.guest.finished) ||
+          (safeSnapSide.lastSeenAt ?? 0) > (room.guest.lastSeenAt ?? 0)
         ) {
-          if (snapProg > curProg || (snapProg === curProg && Boolean(snap.side.finished) && !room.guest.finished)) {
+          if (snapProg > curProg || (snapProg === curProg && Boolean(safeSnapSide.finished) && !room.guest.finished)) {
             room.guest = {
               ...room.guest,
-              ...snap.side,
-              avatar: snap.side.avatar ?? room.guest.avatar,
+              ...safeSnapSide,
+              avatar: safeSnapSide.avatar ?? room.guest.avatar,
             };
           } else {
-            room.guest.lastSeenAt = Math.max(room.guest.lastSeenAt ?? 0, snap.side.lastSeenAt ?? 0);
+            room.guest.lastSeenAt = Math.max(room.guest.lastSeenAt ?? 0, safeSnapSide.lastSeenAt ?? 0);
           }
         }
       }
@@ -2186,8 +2226,12 @@ async function ensureSharedGroupExists(groupId: string): Promise<void> {
   createdSharedGroups.add(groupId);
 }
 
-async function runSyncX1WithPlayFabCloud(activeRoomCode?: string | null): Promise<void> {
+async function runSyncX1WithPlayFabCloud(
+  activeRoomCode?: string | null,
+  options?: { roomOnly?: boolean },
+): Promise<void> {
   if (typeof window === "undefined" || !isPlayFabConfigured()) return;
+  const roomOnly = Boolean(options?.roomOnly);
 
   // Garante calibração inicial do relógio UTC do servidor PlayFab antes de normalizar timers do X1
   if (!isX1ServerClockCalibrated()) {
@@ -2223,14 +2267,21 @@ async function runSyncX1WithPlayFabCloud(activeRoomCode?: string | null): Promis
             roomChanged = true;
           }
           storeAfterRoom.deletedRooms[cleanCode] =
-            storeAfterRoom.deletedRooms[cleanCode] ?? Date.now();
+            storeAfterRoom.deletedRooms[cleanCode] ?? getX1ServerNow();
           activeRoomStatus = "cancelled";
         } else {
           const localRoom = storeAfterRoom.rooms[cleanCode];
           const merged = mergeX1RoomStates(localRoom, remoteRoom);
           activeRoomStatus = merged.status;
+          // Persiste localmente também quando apenas `lastSeenAt` mudou (garante que W.O. por 45s não
+          // continue renovando `markOpponentObserved` com o mesmo heartbeat antigo da nuvem!)
+          const lastSeenChanged =
+            Boolean(localRoom) &&
+            ((localRoom.host.lastSeenAt ?? 0) !== (merged.host.lastSeenAt ?? 0) ||
+              (localRoom.guest?.lastSeenAt ?? 0) !== (merged.guest?.lastSeenAt ?? 0));
           if (
             !localRoom ||
+            lastSeenChanged ||
             canonicalizeRoomForSyncComparison(localRoom) !== canonicalizeRoomForSyncComparison(merged)
           ) {
             storeAfterRoom.rooms[cleanCode] = merged;
@@ -2276,14 +2327,21 @@ async function runSyncX1WithPlayFabCloud(activeRoomCode?: string | null): Promis
     }
   }
 
-  // Durante partida ativa ("playing") ou contagem ("countdown"), NUNCA trafega o LobbySnapshot global
-  // para não competir com o canal da sala nem causar HTTP 429 na conta compartilhada.
+  // Modo `roomOnly` (ex.: polling rápido de 700ms na tela de espera) nunca trafega o LobbySnapshot global.
+  if (roomOnly && activeRoomCode) {
+    return;
+  }
+
+  // Durante partida ativa ("playing") ou contagem ("countdown"), não trafega o LobbySnapshot global —
+  // EXCETO uma única atualização obrigatória na entrada `waiting -> countdown` (`forceNextLobbySync`),
+  // garantindo que a sala suma imediatamente da lista de "Salas Abertas" no Lobby de outros jogadores!
   if (
     activeRoomCode &&
-    (activeRoomStatus === "playing" || activeRoomStatus === "countdown")
+    (activeRoomStatus === "playing" || (activeRoomStatus === "countdown" && !forceNextLobbySync))
   ) {
     return;
   }
+  forceNextLobbySync = false;
   const nowCheck = Date.now();
   lastLobbyCloudSyncAt = nowCheck;
 
@@ -2527,23 +2585,33 @@ async function runSyncX1WithPlayFabCloud(activeRoomCode?: string | null): Promis
   }
 }
 
-export async function syncX1WithPlayFabCloud(activeRoomCode?: string | null): Promise<void> {
+export async function syncX1WithPlayFabCloud(
+  activeRoomCode?: string | null,
+  options?: { roomOnly?: boolean },
+): Promise<void> {
   if (!isPlayFabConfigured()) return;
+  const reqRoomOnly = Boolean(options?.roomOnly);
   if (inFlightCloudSyncPromise) {
-    // Enfileira o código prioritário se chegar enquanto uma sincronização já está em voo
-    if (activeRoomCode || queuedSyncRoomCode === undefined) {
+    // Enfileira o código prioritário; se qualquer chamada enfileirada precisar de Lobby (roomOnly=false), preserva
+    if (queuedSyncRoomCode === undefined) {
       queuedSyncRoomCode = activeRoomCode ?? null;
+      queuedSyncRoomOnly = reqRoomOnly;
+    } else {
+      if (activeRoomCode) queuedSyncRoomCode = activeRoomCode;
+      if (!reqRoomOnly) queuedSyncRoomOnly = false;
     }
     return inFlightCloudSyncPromise;
   }
 
   inFlightCloudSyncPromise = (async () => {
     try {
-      await runSyncX1WithPlayFabCloud(activeRoomCode);
+      await runSyncX1WithPlayFabCloud(activeRoomCode, { roomOnly: reqRoomOnly });
       while (queuedSyncRoomCode !== undefined) {
         const nextCode = queuedSyncRoomCode;
+        const nextRoomOnly = queuedSyncRoomOnly;
         queuedSyncRoomCode = undefined;
-        await runSyncX1WithPlayFabCloud(nextCode);
+        queuedSyncRoomOnly = true;
+        await runSyncX1WithPlayFabCloud(nextCode, { roomOnly: nextRoomOnly });
       }
     } finally {
       inFlightCloudSyncPromise = null;
@@ -2644,9 +2712,10 @@ async function pushRoomToPlayFab(room: X1Room, keepalive = false): Promise<void>
     keepalive,
   );
   if (keepalive) return;
-  // Sincroniza o lobby imediatamente quando a sala é criada, inicia contagem ou encerra
+  // Sincroniza o lobby uma única vez quando a sala é criada, entra em contagem (remove de Salas Abertas) ou encerra
   if (latestRoom.status !== "playing") {
     lastLobbyCloudSyncAt = 0;
+    forceNextLobbySync = true;
   }
   await syncX1WithPlayFabCloud(cleanCode);
 }
@@ -3451,11 +3520,22 @@ export function updateX1PlayerProgress(args: {
   const now = Date.now();
   const serverNow = getX1ServerNow();
   room.revision = (room.revision ?? 1) + 1;
-  side.score = Math.max(0, Number.isFinite(args.score) ? args.score : side.score);
-  side.correct = Math.max(0, args.correct);
-  side.wrong = Math.max(0, args.wrong);
+  const maxQ = Math.max(25, room.questionList?.length ?? 25);
+  const sanitized = sanitizeScoreRaceSide(
+    {
+      ...side,
+      score: Number.isFinite(args.score) ? args.score : side.score,
+      correct: args.correct,
+      wrong: args.wrong,
+      currentQuestionIdx: args.currentQuestionIdx ?? side.currentQuestionIdx,
+    },
+    maxQ,
+  );
+  side.score = sanitized.score;
+  side.correct = sanitized.correct;
+  side.wrong = sanitized.wrong;
   if (args.currentQuestionIdx !== undefined) {
-    side.currentQuestionIdx = args.currentQuestionIdx;
+    side.currentQuestionIdx = sanitized.currentQuestionIdx;
   }
   if (args.finished && !side.finished) {
     side.finished = true;

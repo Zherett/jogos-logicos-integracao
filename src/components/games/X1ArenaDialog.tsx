@@ -139,13 +139,16 @@ export function X1ArenaDialog({
     return () => window.removeEventListener("desafios:x1-invite-rejected", handleRejected);
   }, [open, waitingRoomCode, profile?.id, profile?.nick]);
 
-  // Keep player presence heartbeat active and listen for room updates (fast 700ms polling when waiting for challenger)
+  // Keep player presence heartbeat active and listen for room updates:
+  // - Quando aguardando oponente (`waitingRoomCode`), polling rápido (700ms) consulta APENAS o canal da sala
+  //   (`roomOnly: true`) sem reescrever o LobbySnapshot inteiro a cada 700ms!
+  // - Heartbeat de presença + sync de lobby rodam em ritmo econômico (8s esperando / 2.5s navegando).
   useEffect(() => {
     if (!open || !profile) return;
 
     void syncX1ServerClockOffset();
 
-    const sendHeartbeat = () => {
+    const sendLobbyHeartbeat = () => {
       const pStage = stageForProfile(profile);
       heartbeatOnlinePlayer({
         playerId: profile.id,
@@ -157,22 +160,44 @@ export function X1ArenaDialog({
         stage: pStage.id,
         inRoomCode: waitingRoomCode,
       });
-      void syncX1WithPlayFabCloud(waitingRoomCode).then(() => {
+      void syncX1WithPlayFabCloud(waitingRoomCode, { roomOnly: false }).then(() => {
         setTick((t) => t + 1);
       });
       setTick((t) => t + 1);
     };
 
-    sendHeartbeat();
+    const pollWaitingRoomOnly = () => {
+      if (!waitingRoomCode) return;
+      void syncX1WithPlayFabCloud(waitingRoomCode, { roomOnly: true }).then(() => {
+        setTick((t) => t + 1);
+      });
+    };
+
+    sendLobbyHeartbeat();
     const unsub = subscribeX1Updates(() => setTick((t) => t + 1));
-    const pollMs = waitingRoomCode ? 700 : 2500;
-    const timer = window.setInterval(() => {
+    const lobbyPollMs = waitingRoomCode ? 8000 : 2500;
+    const lobbyTimer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      sendHeartbeat();
-    }, pollMs);
+      sendLobbyHeartbeat();
+    }, lobbyPollMs);
+    const fastRoomTimer = waitingRoomCode
+      ? window.setInterval(() => {
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+          pollWaitingRoomOnly();
+        }, 700)
+      : null;
+    // Tick visual leve de 1s (sem tráfego de rede) para contadores regressivos de 2 min nas salas abertas
+    const uiTickTimer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      setTick((t) => t + 1);
+    }, 1000);
     const onVisibilityChange = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") {
-        sendHeartbeat();
+        if (waitingRoomCode) {
+          pollWaitingRoomOnly();
+        } else {
+          sendLobbyHeartbeat();
+        }
       }
     };
     if (typeof document !== "undefined") {
@@ -181,7 +206,9 @@ export function X1ArenaDialog({
 
     return () => {
       unsub();
-      window.clearInterval(timer);
+      window.clearInterval(lobbyTimer);
+      if (fastRoomTimer !== null) window.clearInterval(fastRoomTimer);
+      window.clearInterval(uiTickTimer);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
