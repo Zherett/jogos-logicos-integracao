@@ -132,24 +132,152 @@ async function findAllPlayersSegmentId() {
   throw new Error("Nenhum segmento encontrado no PlayFab (GetAllSegments retornou vazio).");
 }
 
-async function fetchAllPlayerProfiles(segmentId) {
+function parseSegmentFragmentText(text) {
   const players = [];
-  let continuationToken = undefined;
+  const rawLines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (rawLines.length === 0) return players;
 
-  do {
-    const page = await callPlayFab("Admin", "GetPlayersInSegment", {
-      SegmentId: segmentId,
-      MaxBatchSize: 500,
-      ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
-    });
-
-    if (Array.isArray(page?.PlayerProfiles)) {
-      players.push(...page.PlayerProfiles);
+  // Caso 1: NDJSON ou JSON
+  const firstTrim = rawLines[0].trim();
+  if (firstTrim.startsWith("{") || firstTrim.startsWith("[")) {
+    if (firstTrim.startsWith("[")) {
+      try {
+        const arr = JSON.parse(text);
+        if (Array.isArray(arr)) return arr;
+      } catch {
+        // tenta linha a linha abaixo
+      }
     }
-    continuationToken = page?.ContinuationToken || undefined;
-  } while (continuationToken);
+    for (const line of rawLines) {
+      try {
+        const obj = JSON.parse(line);
+        if (obj && typeof obj === "object") players.push(obj);
+      } catch {
+        // ignora linha inválida
+      }
+    }
+    return players;
+  }
+
+  // Caso 2: TSV (formato oficial do ExportPlayersInSegment do PlayFab)
+  const headers = rawLines[0].split("\t").map((h) => h.trim().replace(/^"|"$/g, ""));
+  const findCol = (...names) =>
+    headers.findIndex((h) => names.some((n) => h.toLowerCase() === n.toLowerCase()));
+
+  const idxPlayerId = findCol("PlayerId", "PlayFabId", "TitlePlayerAccountId", "Id");
+  const idxDisplayName = findCol("DisplayName");
+  const idxCreated = findCol("Created");
+  const idxLastLogin = findCol("LastLogin");
+  const idxBannedUntil = findCol("BannedUntil");
+  const idxLinkedAccounts = findCol("LinkedAccounts");
+  const idxUsername = findCol("Username", "PlayFabUsername");
+
+  for (let i = 1; i < rawLines.length; i++) {
+    const cols = rawLines[i].split("\t");
+    const getVal = (idx) =>
+      idx >= 0 && idx < cols.length ? cols[idx].trim().replace(/^"|"$/g, "") : "";
+
+    const playerId = getVal(idxPlayerId);
+    if (!playerId) continue;
+
+    let linkedAccounts = [];
+    const rawLinked = getVal(idxLinkedAccounts);
+    if (rawLinked && (rawLinked.startsWith("[") || rawLinked.startsWith("{"))) {
+      try {
+        const parsed = JSON.parse(rawLinked.replace(/""/g, '"'));
+        linkedAccounts = Array.isArray(parsed) ? parsed : [parsed];
+      } catch {
+        // ignora
+      }
+    }
+    const directUsername = getVal(idxUsername);
+    if (directUsername && !linkedAccounts.some((a) => a?.Username)) {
+      linkedAccounts.push({ Platform: "PlayFab", Username: directUsername });
+    }
+
+    players.push({
+      PlayerId: playerId,
+      DisplayName: getVal(idxDisplayName) || null,
+      Created: getVal(idxCreated) || null,
+      LastLogin: getVal(idxLastLogin) || null,
+      BannedUntil: getVal(idxBannedUntil) || null,
+      LinkedAccounts: linkedAccounts,
+    });
+  }
 
   return players;
+}
+
+async function fetchAllPlayerProfiles(segmentId) {
+  // PlayFab aposentou Admin/GetPlayersInSegment (HTTP 404); usa o fluxo oficial ExportPlayersInSegment + GetSegmentExport
+  const startRes = await callPlayFab("Admin", "ExportPlayersInSegment", {
+    SegmentId: segmentId,
+  });
+  const exportId = startRes?.ExportId;
+  if (!exportId) {
+    throw new Error("Admin/ExportPlayersInSegment não retornou ExportId.");
+  }
+
+  let indexUrl = null;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const status = await callPlayFab("Admin", "GetSegmentExport", {
+      ExportId: exportId,
+    });
+    const state = String(status?.State || "");
+    if (state === "Complete" && status?.IndexUrl) {
+      indexUrl = status.IndexUrl;
+      break;
+    }
+    if (state === "Failed" || state === "Error") {
+      throw new Error(`Exportação do segmento falhou no PlayFab (State=${state}).`);
+    }
+    if (attempt === 0 || attempt % 5 === 0) {
+      console.log(`    -> Aguardando exportação do PlayFab (estado: ${state || "InProgress"})...`);
+    }
+    await sleep(2000);
+  }
+
+  if (!indexUrl) {
+    throw new Error("Timeout aguardando conclusão do Admin/GetSegmentExport.");
+  }
+
+  const idxRes = await fetch(indexUrl);
+  if (!idxRes.ok) {
+    throw new Error(`Falha ao baixar IndexUrl do segmento: HTTP ${idxRes.status}`);
+  }
+  const idxText = await idxRes.text();
+  const fragmentUrls = idxText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => /^https?:\/\//i.test(l));
+
+  // Se o próprio IndexUrl já contiver os dados diretamente (fallback defensivo)
+  if (fragmentUrls.length === 0) {
+    return parseSegmentFragmentText(idxText);
+  }
+
+  const players = [];
+  for (const fragUrl of fragmentUrls) {
+    const fragRes = await fetch(fragUrl);
+    if (!fragRes.ok) {
+      throw new Error(`Falha ao baixar fragmento da exportação: HTTP ${fragRes.status}`);
+    }
+    const fragText = await fragRes.text();
+    players.push(...parseSegmentFragmentText(fragText));
+  }
+
+  return players;
+}
+
+async function fetchUsernameViaAccountInfo(playFabId) {
+  try {
+    const info = await callPlayFab("Admin", "GetUserAccountInfo", {
+      PlayFabId: playFabId,
+    });
+    return String(info?.UserInfo?.Username || "").trim().toLowerCase();
+  } catch {
+    return "";
+  }
 }
 
 const PROTECTED_ADMIN_USERNAMES = new Set(["adm", "josiney", "quemuel", "zheret", "lord"]);
@@ -196,6 +324,37 @@ async function main() {
   const keepServiceAdmin = [];
   const deleteDisposable = [];
   const deleteOrphans = [];
+
+  const missingUsernameCandidates = allPlayers.filter((p) => {
+    const pfId = String(p.PlayerId || "").trim().toUpperCase();
+    if (!pfId || roster.rosterIds.has(pfId)) return false;
+    const sc = isServiceOrAdminProfile(p);
+    return !sc.match && !sc.username;
+  });
+
+  if (missingUsernameCandidates.length > 0) {
+    console.log(
+      `    -> Enriquecendo username de ${missingUsernameCandidates.length} contas fora do roster...`,
+    );
+    const BATCH = 5;
+    for (let i = 0; i < missingUsernameCandidates.length; i += BATCH) {
+      const slice = missingUsernameCandidates.slice(i, i + BATCH);
+      await Promise.all(
+        slice.map(async (p) => {
+          const uname = await fetchUsernameViaAccountInfo(String(p.PlayerId || "").trim());
+          if (uname) {
+            p.LinkedAccounts = [
+              ...(Array.isArray(p.LinkedAccounts) ? p.LinkedAccounts : []),
+              { Platform: "PlayFab", Username: uname },
+            ];
+          }
+        }),
+      );
+      if (i + BATCH < missingUsernameCandidates.length) {
+        await sleep(200);
+      }
+    }
+  }
 
   for (const p of allPlayers) {
     const pfId = String(p.PlayerId || "").trim().toUpperCase();
