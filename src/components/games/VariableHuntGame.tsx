@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   DragOverlay,
-  PointerSensor,
+  MouseSensor,
   TouchSensor,
   useDraggable,
   useDroppable,
@@ -203,7 +203,7 @@ export function VariableHuntGame({ onExit, onStatsChange, isRanked }: Props) {
   }
 
   function onClearSlot(slotRole: VarSlotRole) {
-    if (lockRef.current) return;
+    if (!running || lockRef.current) return;
     setFilledSlots((cur) => {
       const next = { ...cur };
       delete next[slotRole];
@@ -212,7 +212,7 @@ export function VariableHuntGame({ onExit, onStatsChange, isRanked }: Props) {
   }
 
   function onDropSlot(slotRole: VarSlotRole, value: number | VarOpSymbol) {
-    if (!question || lockRef.current) return;
+    if (!running || !question || lockRef.current) return;
     if (!question.slots.includes(slotRole)) return;
     if (slotRole === "op" && typeof value === "number") return;
     if (slotRole !== "op" && typeof value !== "number") return;
@@ -236,7 +236,7 @@ export function VariableHuntGame({ onExit, onStatsChange, isRanked }: Props) {
       setBoxState("correct");
       setFilledSlots(nextFilled);
       setCorrect((c) => c + 1);
-      if (bonusOn) clock.addBonus();
+      if (bonusOn && !isRanked) clock.addBonus();
       const nextStreak = streak + 1;
       setStreak(nextStreak);
       setBestStreak((b) => Math.max(b, nextStreak));
@@ -463,8 +463,8 @@ function PlayArea({
   showLevelUp: number | null;
 }) {
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 80, tolerance: 6 } }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 60, tolerance: 6 } }),
   );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [overSlot, setOverSlot] = useState<string | null>(null);
@@ -710,13 +710,21 @@ function VarBox({
 }
 
 function OpBall({ op, hidden }: { op: VarOpSymbol; hidden: boolean }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: `op:${op}` });
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `op:${op}`,
+    disabled: hidden,
+  });
   return (
     <button
       ref={setNodeRef}
-      {...listeners}
+      {...(hidden ? {} : listeners)}
       {...attributes}
-      className="focus:outline-none focus-visible:ring-4 focus-visible:ring-primary/40 rounded-2xl"
+      disabled={hidden}
+      tabIndex={hidden ? -1 : 0}
+      aria-hidden={hidden || undefined}
+      className={`focus:outline-none focus-visible:ring-4 focus-visible:ring-primary/40 rounded-2xl ${
+        hidden ? "pointer-events-none" : ""
+      }`}
       style={{
         opacity: hidden || isDragging ? 0 : 1,
         touchAction: "none",
@@ -743,13 +751,21 @@ function OpBallVisual({ op, dragging }: { op: string; dragging?: boolean }) {
 function Ball({ dragId, value, color, rot, offY, hidden }: {
   dragId: string; value: number; color: string; rot: number; offY: number; hidden: boolean;
 }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: dragId });
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: dragId,
+    disabled: hidden,
+  });
   return (
     <button
       ref={setNodeRef}
-      {...listeners}
+      {...(hidden ? {} : listeners)}
       {...attributes}
-      className="focus:outline-none focus-visible:ring-4 focus-visible:ring-primary/40 rounded-full"
+      disabled={hidden}
+      tabIndex={hidden ? -1 : 0}
+      aria-hidden={hidden || undefined}
+      className={`focus:outline-none focus-visible:ring-4 focus-visible:ring-primary/40 rounded-full ${
+        hidden ? "pointer-events-none" : ""
+      }`}
       style={{
         transform: `translateY(${offY}px) rotate(${rot}deg)`,
         opacity: hidden || isDragging ? 0 : 1,

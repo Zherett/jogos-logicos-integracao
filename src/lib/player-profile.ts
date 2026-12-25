@@ -382,18 +382,19 @@ export function studentCustomId(fullName: string, birthdateOrPassword: string): 
   return `stu_${namePart}_${passPart}`.slice(0, 95);
 }
 
-export function ageFrom(birthdate: string, now = new Date()): number {
+export function ageFrom(birthdate: string, now = getOfficialNow()): number {
   if (!birthdate) return 10;
+  const coariNow = getCoariTimeParts(now);
   // Robust match for YYYY-MM-DD without timezone shift
   const match = birthdate.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (match) {
     const birthYear = parseInt(match[1], 10);
-    const birthMonth = parseInt(match[2], 10) - 1; // 0-based
+    const birthMonth = parseInt(match[2], 10); // 1-based
     const birthDay = parseInt(match[3], 10);
 
-    let age = now.getFullYear() - birthYear;
-    const m = now.getMonth() - birthMonth;
-    if (m < 0 || (m === 0 && now.getDate() < birthDay)) {
+    let age = coariNow.year - birthYear;
+    const m = coariNow.month - birthMonth;
+    if (m < 0 || (m === 0 && coariNow.day < birthDay)) {
       age--;
     }
     return Math.max(0, age);
@@ -401,9 +402,9 @@ export function ageFrom(birthdate: string, now = new Date()): number {
 
   const b = new Date(`${birthdate}T00:00:00`);
   if (Number.isNaN(b.getTime())) return 10;
-  let age = now.getFullYear() - b.getFullYear();
-  const m = now.getMonth() - b.getMonth();
-  if (m < 0 || (m === 0 && now.getDate() < b.getDate())) age--;
+  let age = coariNow.year - b.getFullYear();
+  const m = coariNow.month - (b.getMonth() + 1);
+  if (m < 0 || (m === 0 && coariNow.day < b.getDate())) age--;
   return Math.max(0, age);
 }
 
@@ -1943,7 +1944,7 @@ export function prunePlayerProfileArrays<
   },
 >(profile: T, options?: PrunePlayerProfileArraysOptions): T {
   const maxDays = Math.max(7, Math.floor(options?.maxActiveDatesDays ?? 90));
-  const maxClaimedIds = Math.max(50, Math.floor(options?.maxClaimedIds ?? 300));
+  const maxClaimedIds = Math.max(50, Math.floor(options?.maxClaimedIds ?? 600));
   const todayKey = options?.todayKey ?? getCoariDateKey();
 
   if (Array.isArray(profile.activeDates)) {

@@ -1,4 +1,5 @@
 import { ALL_GAME_IDS, GAME_NAMES, type GameId } from "./game-storage.ts";
+import { getOfficialNow } from "./official-time.ts";
 import type { PlayerProfile } from "./playfab.ts";
 import type { GameStatRow } from "./playfab.ts";
 import {
@@ -321,7 +322,7 @@ export const MEDAL_XP_REWARDS: Record<MedalRarity, number> = {
 export const BETA_TESTER_START = "2026-11-01T00:00:00.000Z";
 export const BETA_TESTER_END = "2026-11-15T23:59:59.999Z";
 
-export function isBetaTesterPeriodActive(now = new Date()): boolean {
+export function isBetaTesterPeriodActive(now = getOfficialNow()): boolean {
   const y = now.getFullYear();
   const m = now.getMonth(); // 10 = Novembro (base 0)
   const d = now.getDate();
@@ -371,6 +372,32 @@ export const PRESERVED_BETA_END_MEDALS_SET = new Set(PRESERVED_BETA_END_MEDAL_ID
 
 export function isMedalPreservedOnBetaEnd(medalId: string): boolean {
   return PRESERVED_BETA_END_MEDALS_SET.has(medalId);
+}
+
+/**
+ * Determina se uma medalha deve ser preservada no encerramento da Temporada de Atividades
+ * (tanto no fim da fase Beta quanto nos resets anuais em 31/12).
+ * Preserva:
+ * - As 25 medalhas especiais fixas (`PRESERVED_BETA_END_MEDAL_IDS`);
+ * - Todas as medalhas customizadas / de evento criadas pelo ADM (`customMedals` ou prefixo `custom_`/`evt_`/`event_`).
+ */
+export function isMedalPreservedOnSeasonEnd(
+  medalId: string,
+  customMedals?: Array<{ id: string; category?: string }> | null,
+): boolean {
+  if (!medalId) return false;
+  if (PRESERVED_BETA_END_MEDALS_SET.has(medalId)) return true;
+  if (
+    medalId.startsWith("custom_") ||
+    medalId.startsWith("evt_") ||
+    medalId.startsWith("event_")
+  ) {
+    return true;
+  }
+  if (Array.isArray(customMedals) && customMedals.some((cm) => cm && cm.id === medalId)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -2575,29 +2602,95 @@ export function evaluatePlayerMedals(
     : allMedals;
 
   const p = ctx.profile;
+  const baseline = p.seasonMedalBaseline;
   const enabledSet = getEnabledGameIdsSet(ctx.enabledGames);
   const adminOnlySet = getAdminOnlyGameIdsSet(ctx.adminOnlyGames);
   const eligibleGamesForMeta = Array.from(enabledSet).filter(
     (gId) => Boolean(p.isAdmin) || !adminOnlySet.has(gId),
   );
-  const statsMap = aggregateStatsByGame(ctx.stats, ctx.enabledGames);
+  const rawStatsMap = aggregateStatsByGame(ctx.stats, ctx.enabledGames);
+
+  // Quando o perfil passou por um encerramento de Temporada de Atividades mantendo as estatísticas históricas,
+  // descontamos a linha de base (`seasonMedalBaseline`) para avaliar medalhas apenas com o progresso da temporada atual.
+  const statsMap = new Map(rawStatsMap);
+  if (baseline) {
+    for (const [gId, s] of rawStatsMap.entries()) {
+      const baseGame = baseline.byGame?.[gId];
+      const seasonPlays = Math.max(0, (s.plays ?? 0) - (baseGame?.plays ?? 0));
+      const seasonWins = Math.max(0, (s.wins ?? 0) - (baseGame?.wins ?? 0));
+      const seasonFlawless = Math.max(0, (s.flawless_wins ?? 0) - (baseGame?.flawlessWins ?? 0));
+      const isLastMatchThisGame = ctx.lastMatch && ctx.lastMatch.gameId === gId;
+      const seasonBestLevel = Math.max(
+        baseline.seasonBestLevelByGame?.[gId] ?? 0,
+        isLastMatchThisGame ? Math.max(0, ctx.lastMatch?.level ?? 0) : 0,
+      );
+      const seasonBestScore = Math.max(
+        baseline.seasonBestScoreByGame?.[gId] ?? 0,
+        isLastMatchThisGame ? Math.max(0, ctx.lastMatch?.score ?? 0) : 0,
+      );
+      statsMap.set(gId, {
+        ...s,
+        plays: seasonPlays,
+        wins: seasonWins,
+        flawless_wins: seasonFlawless,
+        best_level: seasonBestLevel,
+        best_score: seasonBestScore,
+      });
+    }
+  }
   const aggregatedRows = Array.from(statsMap.values()).filter((s) => s.plays > 0);
 
-  // Contagem estrita de jogos diferentes habilitados realmente jogados
-  const distinctGames = getDistinctGamesPlayed(
-    p,
-    ctx.stats,
-    ctx.lastMatch,
-    ctx.enabledGames,
-  );
+  // Contagem estrita de jogos diferentes habilitados realmente jogados (na temporada atual se houver baseline)
+  let distinctGames: number;
+  if (baseline) {
+    const seasonPlayedSet = new Set<GameId>();
+    for (const gId of baseline.seasonPlayedGames ?? []) {
+      if (enabledSet.has(gId as GameId)) seasonPlayedSet.add(gId as GameId);
+    }
+    for (const row of aggregatedRows) {
+      if (enabledSet.has(row.game_id)) seasonPlayedSet.add(row.game_id);
+    }
+    if (ctx.lastMatch && enabledSet.has(ctx.lastMatch.gameId)) {
+      seasonPlayedSet.add(ctx.lastMatch.gameId);
+    }
+    distinctGames = seasonPlayedSet.size;
+  } else {
+    distinctGames = getDistinctGamesPlayed(
+      p,
+      ctx.stats,
+      ctx.lastMatch,
+      ctx.enabledGames,
+    );
+  }
 
-  // Contagem estrita de jogos diferentes finalizados com ZERO erros (wrong === 0 no fim do jogo)
-  const flawlessGamesSet = getDistinctFlawlessGames(
-    p,
-    ctx.stats,
-    ctx.lastMatch,
-    ctx.enabledGames,
-  );
+  // Contagem estrita de jogos diferentes finalizados com ZERO erros (na temporada atual se houver baseline)
+  let flawlessGamesSet: Set<GameId>;
+  if (baseline) {
+    flawlessGamesSet = new Set<GameId>();
+    for (const gId of baseline.seasonFlawlessGames ?? []) {
+      if (enabledSet.has(gId as GameId)) flawlessGamesSet.add(gId as GameId);
+    }
+    for (const row of aggregatedRows) {
+      if (row.flawless_wins >= 1 && enabledSet.has(row.game_id)) {
+        flawlessGamesSet.add(row.game_id);
+      }
+    }
+    if (
+      ctx.lastMatch &&
+      enabledSet.has(ctx.lastMatch.gameId) &&
+      (ctx.lastMatch.wrong ?? 0) === 0 &&
+      isFlawlessMatch(ctx.lastMatch, 1)
+    ) {
+      flawlessGamesSet.add(ctx.lastMatch.gameId);
+    }
+  } else {
+    flawlessGamesSet = getDistinctFlawlessGames(
+      p,
+      ctx.stats,
+      ctx.lastMatch,
+      ctx.enabledGames,
+    );
+  }
   const flawlessGamesCount = flawlessGamesSet.size;
 
   const effProg = getEffectivePlayerProgression(
@@ -2608,10 +2701,15 @@ export function evaluatePlayerMedals(
   const effectiveLevel = Math.max(p.level ?? 1, effProg.level);
 
   const currentLevelMedals = [2, 3, 4, 5, 6, 7, 8, 9, 10].filter((lvl) => effectiveLevel >= lvl).length;
-  const totalCompletedPlays = Math.max(
-    effProg.matchesPlayed,
-    aggregatedRows.reduce((acc, s) => acc + s.plays, 0),
-  );
+  const totalCompletedPlays = baseline
+    ? Math.max(
+        0,
+        Math.max(effProg.matchesPlayed - (baseline.matchesPlayed ?? 0), aggregatedRows.reduce((acc, s) => acc + s.plays, 0)),
+      )
+    : Math.max(
+        effProg.matchesPlayed,
+        aggregatedRows.reduce((acc, s) => acc + s.plays, 0),
+      );
   // Contagem estrita de jogos distintos onde o aluno realmente finalizou 2+ partidas
   const gamesWith2Plays = aggregatedRows.filter((s) => s.plays >= 2).length;
   const gamesWith10Plays = aggregatedRows.filter((s) => s.plays >= 10).length;
@@ -2684,30 +2782,38 @@ export function evaluatePlayerMedals(
         }
         break;
 
-      case "x1_wins_total":
+      case "x1_wins_total": {
         // Tracked strictly in profile.x1Wins (online 1v1 Arena X1 wins only, NOT solo vs CPU)
-        if ((p.x1Wins ?? 0) >= (cond.threshold ?? 1)) earned = true;
+        const x1WinsVal = Math.max(0, (p.x1Wins ?? 0) - (baseline?.x1Wins ?? 0));
+        if (x1WinsVal >= (cond.threshold ?? 1)) earned = true;
         break;
+      }
 
       case "x1_wins_weekly":
         if (effectiveWeeklyX1Wins >= (cond.threshold ?? 5)) earned = true;
         break;
 
-      case "x1_matches_total":
-        if ((p.x1Matches ?? 0) >= (cond.threshold ?? 1)) earned = true;
+      case "x1_matches_total": {
+        const x1MatchesVal = Math.max(0, (p.x1Matches ?? 0) - (baseline?.x1Matches ?? 0));
+        if (x1MatchesVal >= (cond.threshold ?? 1)) earned = true;
         break;
+      }
 
       case "x1_win_streak":
         if (Math.max(p.x1BestWinStreak ?? 0, p.x1WinStreak ?? 0) >= (cond.threshold ?? 2)) earned = true;
         break;
 
-      case "x1_same_school_wins":
-        if ((p.x1SameSchoolWins ?? 0) >= (cond.threshold ?? 1)) earned = true;
+      case "x1_same_school_wins": {
+        const sameWinsVal = Math.max(0, (p.x1SameSchoolWins ?? 0) - (baseline?.x1SameSchoolWins ?? 0));
+        if (sameWinsVal >= (cond.threshold ?? 1)) earned = true;
         break;
+      }
 
-      case "x1_other_school_wins":
-        if ((p.x1OtherSchoolWins ?? 0) >= (cond.threshold ?? 1)) earned = true;
+      case "x1_other_school_wins": {
+        const otherWinsVal = Math.max(0, (p.x1OtherSchoolWins ?? 0) - (baseline?.x1OtherSchoolWins ?? 0));
+        if (otherWinsVal >= (cond.threshold ?? 1)) earned = true;
         break;
+      }
 
       case "x1_comeback_after_losses":
         if ((cond.threshold ?? 3) >= 5) {
@@ -2751,13 +2857,19 @@ export function evaluatePlayerMedals(
         break;
 
       case "daily_missions_completed": {
-        const completed = Math.max(0, ctx.dailyMissionsCompleted ?? p.dailyMissionsCompleted ?? 0);
+        const completed = Math.max(
+          0,
+          (ctx.dailyMissionsCompleted ?? p.dailyMissionsCompleted ?? 0) - (baseline?.dailyMissionsCompleted ?? 0),
+        );
         if (completed >= (cond.threshold ?? 3)) earned = true;
         break;
       }
 
       case "weekly_missions_completed": {
-        const completed = Math.max(0, ctx.weeklyMissionsCompleted ?? p.weeklyMissionsCompleted ?? 0);
+        const completed = Math.max(
+          0,
+          (ctx.weeklyMissionsCompleted ?? p.weeklyMissionsCompleted ?? 0) - (baseline?.weeklyMissionsCompleted ?? 0),
+        );
         if (completed >= (cond.threshold ?? 2)) earned = true;
         break;
       }
@@ -2882,9 +2994,10 @@ export function evaluatePlayerMedals(
 
       case "normal_matches_total": {
         const target = cond.threshold ?? 100;
-        const normalPlays = ctx.stats
+        const lifetimeNormalPlays = ctx.stats
           .filter((s) => s.mode !== "x1_online" && s.mode !== "torneio_semanal")
           .reduce((sum, s) => sum + (Number(s.plays) || 0), 0);
+        const normalPlays = Math.max(0, lifetimeNormalPlays - (baseline?.normalMatches ?? 0));
         if (normalPlays >= target) {
           earned = true;
         }
@@ -2893,28 +3006,29 @@ export function evaluatePlayerMedals(
 
       case "lifetime_coins": {
         const target = cond.threshold ?? 100;
-        const cur = Math.max(p.lifetimeCoins ?? 0, p.coins ?? 0);
+        const cur = Math.max(0, Math.max(p.lifetimeCoins ?? 0, p.coins ?? 0) - (baseline?.lifetimeCoins ?? 0));
         if (cur >= target) earned = true;
         break;
       }
 
       case "coins_spent_total": {
         const target = cond.threshold ?? 50;
-        const cur = Math.max(0, p.coinsSpentTotal ?? 0);
+        const cur = Math.max(0, (p.coinsSpentTotal ?? 0) - (baseline?.coinsSpentTotal ?? 0));
         if (cur >= target) earned = true;
         break;
       }
 
       case "cosmetics_purchased_count": {
         const target = cond.threshold ?? 1;
-        const cur = Array.isArray(p.purchasedCosmeticIds) ? p.purchasedCosmeticIds.length : 0;
+        const lifetimeCosmetics = Array.isArray(p.purchasedCosmeticIds) ? p.purchasedCosmeticIds.length : 0;
+        const cur = Math.max(0, lifetimeCosmetics - (baseline?.cosmeticsPurchasedCount ?? 0));
         if (cur >= target) earned = true;
         break;
       }
 
       case "chests_opened_total": {
         const target = cond.threshold ?? 1;
-        const cur = Math.max(0, p.chestsOpenedTotal ?? 0);
+        const cur = Math.max(0, (p.chestsOpenedTotal ?? 0) - (baseline?.chestsOpenedTotal ?? 0));
         if (cur >= target) earned = true;
         break;
       }

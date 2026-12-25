@@ -89,6 +89,10 @@ export interface DungeonActiveRun {
   equippedCardIds: string[];
   pendingLootMultiplier?: number;
   floorErrors?: number;
+  /** ID do encontro atualmente travado (impede fuga com extração 100% e reset de erros por F5/Pausar) */
+  activeEncounterId?: string | null;
+  /** Erros acumulados no encontro ativo, persistidos contra F5/Pausar */
+  activeEncounterErrors?: number;
 }
 
 export interface PlayerDungeonState {
@@ -141,7 +145,7 @@ function sanitizeInventory(raw?: DungeonResourceInventory | null): DungeonResour
   const out: DungeonResourceInventory = {};
   if (!raw || typeof raw !== "object") return out;
   for (const resId of DUNGEON_RESOURCE_IDS) {
-    const qty = Math.max(0, Math.floor(Number(raw[resId]) || 0));
+    const qty = Math.max(0, Math.min(999, Math.floor(Number(raw[resId]) || 0)));
     if (qty > 0) out[resId] = qty;
   }
   return out;
@@ -265,19 +269,24 @@ export function normalizeDungeonState(
         currentFloor: Math.max(1, Math.min(DUNGEON_MAX_FLOOR, Math.floor(Number(r.currentFloor) || 1))),
         maxHp: normalizedMaxHp,
         hp: normalizedHp,
-        shieldsRemaining: Math.max(0, Math.floor(Number(r.shieldsRemaining) || 0)),
+        shieldsRemaining: Math.max(0, Math.min(10, Math.floor(Number(r.shieldsRemaining) || 0))),
         floorProgressIndex: Math.max(0, Math.floor(Number(r.floorProgressIndex) || 0)),
         encounters: Array.isArray(r.encounters) ? r.encounters : [],
         narrativeLog: Array.isArray(r.narrativeLog) ? r.narrativeLog.slice(-40) : [],
         tempBackpack: sanitizeInventory(r.tempBackpack),
-        tempCoins: Math.max(0, Math.floor(Number(r.tempCoins) || 0)),
-        tempXp: Math.max(0, Math.floor(Number(r.tempXp) || 0)),
+        tempCoins: Math.max(0, Math.min(5000, Math.floor(Number(r.tempCoins) || 0))),
+        tempXp: Math.max(0, Math.min(5000, Math.floor(Number(r.tempXp) || 0))),
         equippedCardIds: Array.isArray(r.equippedCardIds) ? r.equippedCardIds.slice(0, 3) : equippedIds,
         pendingLootMultiplier:
           typeof r.pendingLootMultiplier === "number" && r.pendingLootMultiplier > 1
-            ? r.pendingLootMultiplier
+            ? Math.min(3, r.pendingLootMultiplier)
             : 1,
         floorErrors: Math.max(0, Math.floor(Number(r.floorErrors) || 0)),
+        activeEncounterId:
+          typeof r.activeEncounterId === "string" && r.activeEncounterId.trim()
+            ? r.activeEncounterId.trim()
+            : null,
+        activeEncounterErrors: Math.max(0, Math.floor(Number(r.activeEncounterErrors) || 0)),
       };
     }
   }
@@ -299,8 +308,14 @@ export function normalizeDungeonState(
         Math.min(DUNGEON_MAX_FLOOR, Math.floor(Number(rawProg?.highestFloorReached) || 0)),
       ),
       unlockedCheckpoints: checkpoints,
-      totalFloorsCleared: Math.max(0, Math.floor(Number(rawProg?.totalFloorsCleared) || 0)),
-      flawlessFloorsCleared: Math.max(0, Math.floor(Number(rawProg?.flawlessFloorsCleared) || 0)),
+      totalFloorsCleared: Math.max(0, Math.min(2000, Math.floor(Number(rawProg?.totalFloorsCleared) || 0))),
+      flawlessFloorsCleared: Math.max(
+        0,
+        Math.min(
+          Math.max(0, Math.min(2000, Math.floor(Number(rawProg?.totalFloorsCleared) || 0))),
+          Math.floor(Number(rawProg?.flawlessFloorsCleared) || 0),
+        ),
+      ),
       bossesDefeated: bosses,
     },
     loadout: {
@@ -1634,6 +1649,9 @@ export function advanceToNextDungeonFloor(args: {
   if (!state.currentRun || !state.currentRun.active) {
     return { ok: false, state, error: "Nenhuma expedição ativa para avançar." };
   }
+  if (state.currentRun.activeEncounterId) {
+    return { ok: false, state, error: "Conclua o desafio atual antes de avançar de andar." };
+  }
 
   const nextFloor = state.currentRun.currentFloor + 1;
   const canAdv = canAdvanceToFloor(nextFloor, args.level, state);
@@ -1753,7 +1771,7 @@ export function extractDungeonRun(
 } {
   const state = normalizeDungeonState(rawState);
   const run = state.currentRun;
-  if (!run) {
+  if (!run || run.activeEncounterId) {
     return { state, extractedResources: {}, coinsEarned: 0, xpEarned: 0 };
   }
 

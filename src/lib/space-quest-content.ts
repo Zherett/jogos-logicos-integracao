@@ -294,7 +294,7 @@ function generateArithmeticComparison(): { text: string; val: boolean } {
 
   const compOps = ["<", ">", "="];
   const compOp = compOps[randInt(0, 2)];
-  let rightVal = leftRes + randInt(-2, 2);
+  let rightVal = Math.max(0, leftRes + randInt(-2, 2));
   if (compOp === "=" && Math.random() < 0.5) {
     rightVal = leftRes;
   }

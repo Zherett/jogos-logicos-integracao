@@ -21,6 +21,7 @@ let cachedPioneersMap: Record<string, MedalPioneer> | null = null;
 let lastPioneersComputeAt = 0;
 let lastPioneersPlayersCount = -1;
 let lastPioneersMedalsSignature = -1;
+let lastPersistedPioneersCount = -1;
 
 function computePlayersMedalsSignature(players: PlayerProfile[]): number {
   let sig = 0;
@@ -33,11 +34,51 @@ function computePlayersMedalsSignature(players: PlayerProfile[]): number {
 }
 
 /**
+ * Mescla um mapa de pioneiros persistidos com pioneiros recem-computados.
+ * Regra permanente: para cada medalId, o menor timestampMs (quem conquistou primeiro historicamente)
+ * SEMPRE prevalece, garantindo que pioneiros nunca sejam perdidos nem sobrescritos apos o reset anual.
+ */
+export function mergePersistedMedalPioneers(
+  existing?: Record<string, MedalPioneer> | null,
+  incoming?: Record<string, MedalPioneer> | null,
+): Record<string, MedalPioneer> {
+  const merged: Record<string, MedalPioneer> = {};
+  const sources = [existing, incoming];
+
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    for (const [medalId, candidate] of Object.entries(src)) {
+      if (!medalId || !candidate || !candidate.studentId) continue;
+      const candidateTs =
+        typeof candidate.timestampMs === "number" && Number.isFinite(candidate.timestampMs) && candidate.timestampMs > 0
+          ? candidate.timestampMs
+          : Date.parse(candidate.unlockedAt);
+      if (Number.isNaN(candidateTs) || candidateTs <= 0) continue;
+
+      const current = merged[medalId];
+      if (!current || candidateTs < current.timestampMs) {
+        merged[medalId] = {
+          ...candidate,
+          medalId,
+          timestampMs: candidateTs,
+        };
+      }
+    }
+  }
+
+  return merged;
+}
+
+/**
  * Computa de forma pura e deterministica os primeiros alunos a conquistarem cada medalha.
  * Ignora estritamente contas de teste ZHERET e LORD (usadas pelo ADM para testes com jogadores comuns) e ADMs.
+ * Quando `persistedPioneers` e informado, preserva os pioneiros historicos mesmo apos medalhas comuns serem revogadas.
  */
-export function computeMedalPioneers(players: PlayerProfile[]): Record<string, MedalPioneer> {
-  const pioneers: Record<string, MedalPioneer> = {};
+export function computeMedalPioneers(
+  players: PlayerProfile[],
+  persistedPioneers?: Record<string, MedalPioneer> | null,
+): Record<string, MedalPioneer> {
+  const pioneers: Record<string, MedalPioneer> = mergePersistedMedalPioneers(persistedPioneers, null);
 
   if (!Array.isArray(players) || players.length === 0) {
     return pioneers;
@@ -85,25 +126,37 @@ export function computeMedalPioneers(players: PlayerProfile[]): Record<string, M
 }
 
 /**
- * Retorna os pioneiros cacheados ou recalcula se necessario
+ * Retorna os pioneiros cacheados ou recalcula se necessario.
+ * Aceita opcionalmente `persistedPioneers` (de PlatformAdminConfig) para manter o historico permanente.
  */
-export function getCachedMedalPioneers(players?: PlayerProfile[]): Record<string, MedalPioneer> {
+export function getCachedMedalPioneers(
+  players?: PlayerProfile[],
+  persistedPioneers?: Record<string, MedalPioneer> | null,
+): Record<string, MedalPioneer> {
   const now = Date.now();
+  const persistedCount = persistedPioneers ? Object.keys(persistedPioneers).length : 0;
+
   if (players && players.length > 0) {
     const sig = computePlayersMedalsSignature(players);
     if (
       cachedPioneersMap &&
       now - lastPioneersComputeAt < 60000 &&
       players.length === lastPioneersPlayersCount &&
-      sig === lastPioneersMedalsSignature
+      sig === lastPioneersMedalsSignature &&
+      persistedCount === lastPersistedPioneersCount
     ) {
       return cachedPioneersMap;
     }
-    cachedPioneersMap = computeMedalPioneers(players);
+    cachedPioneersMap = computeMedalPioneers(players, persistedPioneers);
     lastPioneersComputeAt = now;
     lastPioneersPlayersCount = players.length;
     lastPioneersMedalsSignature = sig;
+    lastPersistedPioneersCount = persistedCount;
     return cachedPioneersMap;
+  }
+
+  if (persistedCount > 0) {
+    return mergePersistedMedalPioneers(persistedPioneers, cachedPioneersMap);
   }
   return cachedPioneersMap ?? {};
 }
@@ -116,6 +169,7 @@ export function invalidatePioneersCache(): void {
   lastPioneersComputeAt = 0;
   lastPioneersPlayersCount = -1;
   lastPioneersMedalsSignature = -1;
+  lastPersistedPioneersCount = -1;
 }
 
 /**

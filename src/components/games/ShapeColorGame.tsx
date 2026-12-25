@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   DragOverlay,
-  PointerSensor,
+  MouseSensor,
   TouchSensor,
   useDraggable,
   useDroppable,
@@ -190,7 +190,7 @@ export function ShapeColorGame({ onExit, onStatsChange, isRanked }: Props) {
     const pts = level >= 5 ? POINTS_CORRECT_L4 : POINTS_CORRECT;
     setScore((s) => s + pts);
     setCorrect((c) => c + 1);
-    if (bonusOn) clock.addBonus();
+    if (bonusOn && !isRanked) clock.addBonus();
     advanceQuestion();
   }
   function registerWrong(slotId?: string) {
@@ -205,7 +205,7 @@ export function ShapeColorGame({ onExit, onStatsChange, isRanked }: Props) {
   }
 
   function handleMode1Drop(pieceId: string) {
-    if (solveLockRef.current || !question || question.mode !== 1) return;
+    if (!running || solveLockRef.current || !question || question.mode !== 1) return;
     if (droppedIds.has(pieceId)) return;
     const isTarget = question.targetIds.includes(pieceId);
     if (isTarget) {
@@ -220,7 +220,7 @@ export function ShapeColorGame({ onExit, onStatsChange, isRanked }: Props) {
   }
 
   function handleMode4Drop(side: "left" | "right", pieceId: string) {
-    if (solveLockRef.current || !question || question.mode !== 4) return;
+    if (!running || solveLockRef.current || !question || question.mode !== 4) return;
     if (droppedIds.has(pieceId)) return;
     const isTarget = side === "left"
       ? question.leftTargetIds.includes(pieceId)
@@ -239,7 +239,7 @@ export function ShapeColorGame({ onExit, onStatsChange, isRanked }: Props) {
   }
 
   function handleMode2Drop(slotId: string, pieceId: string) {
-    if (solveLockRef.current || !question || question.mode !== 2) return;
+    if (!running || solveLockRef.current || !question || question.mode !== 2) return;
     if (Object.values(placed).includes(pieceId)) return;
     const slot = question.slots.find((s) => s.id === slotId);
     const piece = question.pieces.find((p) => p.id === pieceId);
@@ -255,14 +255,14 @@ export function ShapeColorGame({ onExit, onStatsChange, isRanked }: Props) {
   }
 
   function handleMode3DropToAdjust(pieceId: string) {
-    if (!question || question.mode !== 3) return;
+    if (!running || solveLockRef.current || !question || question.mode !== 3) return;
     if (Object.values(placed).includes(pieceId)) return;
     const p = question.pieces.find((pi) => pi.id === pieceId);
     if (p) setAdjustPiece(p);
   }
 
   function handleMode3DropToSlot(slotId: string, pieceId: string) {
-    if (solveLockRef.current || !question || question.mode !== 3) return;
+    if (!running || solveLockRef.current || !question || question.mode !== 3) return;
     if (placed[slotId]) return;
     if (Object.values(placed).includes(pieceId)) return;
     const slot = question.slots.find((s) => s.id === slotId);
@@ -286,7 +286,7 @@ export function ShapeColorGame({ onExit, onStatsChange, isRanked }: Props) {
   }
 
   function adjustSize(delta: 1 | -1) {
-    if (!adjustPiece) return;
+    if (!running || solveLockRef.current || !adjustPiece) return;
     const next = Math.max(0, Math.min(3, adjustPiece.size + delta)) as SizeIdx;
     if (next === adjustPiece.size) return;
     setAdjustPiece({ ...adjustPiece, size: next });
@@ -490,9 +490,9 @@ function ExtraStat({ icon, label, value }: { icon: React.ReactNode; label: strin
 /** Shrinks pieces when there are many on screen so nothing overflows. */
 function scaleFor(n: number) {
   if (n <= 6) return 1;
-  if (n <= 10) return 0.72;
-  if (n <= 14) return 0.6;
-  return 0.5;
+  if (n <= 10) return 0.76;
+  if (n <= 14) return 0.66;
+  return 0.62;
 }
 
 /* ------------------------------ Play area ------------------------------- */
@@ -514,8 +514,8 @@ interface PlayProps {
 
 function PlayArea(p: PlayProps) {
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 80, tolerance: 6 } }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 60, tolerance: 6 } }),
   );
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -942,7 +942,7 @@ function ShapeSlot({ slotId, targetShape, targetSize, filledPiece, flashing }: {
     >
       {filledPiece ? (
         <div className="animate-snap-in">
-          <ShapeSvg shape={filledPiece.shape} color={filledPiece.color} size={filledPiece.size} />
+          <ShapeSvg shape={filledPiece.shape} color={filledPiece.color} size={targetSize} />
         </div>
       ) : (
         <ShapeSvg shape={targetShape} size={targetSize} outline />

@@ -38,6 +38,7 @@ import {
   executeRankingReset,
   getActiveAccount,
   getAdminPin,
+  getAuthoritativeNow,
   hasValidCloudSessionTicket,
   isAdminUnlockedSession,
   playfabRecordMatch,
@@ -297,22 +298,34 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("desafios:admin-config-updated", onAdminCfgEvent);
     let lastCloudPollAt = Date.now();
+    const jitterMs = Math.floor(Math.random() * 8_000);
     const id = window.setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       syncCloudSessionStatus(Boolean(getActiveAccount()));
       const nowMs = Date.now();
-      // Propaga mudanças de rolloutFlags e configuração ADM para alunos ativos em TODAS as rotas a cada 30s
-      if (isPlayFabConfigured() && nowMs - lastCloudPollAt >= 30_000) {
+      // Propaga mudanças de rolloutFlags e configuração ADM para alunos ativos a cada ~60s (com jitter anti-thundering-herd)
+      if (isPlayFabConfigured() && nowMs - lastCloudPollAt >= 60_000 + jitterMs) {
         lastCloudPollAt = nowMs;
         void syncAdminConfigFromPlayFab().then((cfg) => {
-          if (mountedRef.current) setAdminConfig(cfg);
+          if (!mountedRef.current) return;
+          setAdminConfig((prev) => {
+            if (
+              prev.configRevision === cfg.configRevision &&
+              prev.updatedAt === cfg.updatedAt &&
+              JSON.stringify(prev.rolloutFlags ?? null) === JSON.stringify(cfg.rolloutFlags ?? null)
+            ) {
+              return prev;
+            }
+            return cfg;
+          });
         });
       }
       const cfg = loadAdminConfig();
+      const authNowMs = getAuthoritativeNow().getTime();
       if (
         cfg.autoRenewSeason === true &&
         cfg.scheduledResetAt &&
-        nowMs >= new Date(cfg.scheduledResetAt).getTime()
+        authNowMs >= new Date(cfg.scheduledResetAt).getTime()
       ) {
         void loadState();
       }
@@ -439,8 +452,12 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
     if (typeof window === "undefined") return;
     const onSessionTerminated = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      const d = detail?.timestamp ? new Date(detail.timestamp) : new Date();
-      const timeStr = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+      const d = detail?.timestamp ? new Date(detail.timestamp) : getAuthoritativeNow();
+      const timeStr = d.toLocaleTimeString("pt-BR", {
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "America/Manaus",
+      });
       void signOut();
       setSessionKickedTime(timeStr);
     };
@@ -509,7 +526,13 @@ export function PlayerAuthProvider({ children }: { children: ReactNode }) {
       }
       let brokeStageRecord = false;
       if (match.score > 0) {
-        const stage = stageForPlayer(profile.school, profile.birthdate, new Date(), profile.ageStage).id;
+        const stage = stageForPlayer(
+          profile.school,
+          profile.birthdate,
+          getAuthoritativeNow(),
+          profile.ageStage,
+          profile.grade,
+        ).id;
         const stageRecRes = recordGameStageScore({
           gameId: id,
           stage,

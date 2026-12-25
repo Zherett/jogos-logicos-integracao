@@ -16,7 +16,7 @@ export interface PresenceDotProps {
   showTimeAgoText?: boolean;
 }
 
-export const PresenceDot: React.FC<PresenceDotProps> = ({
+export const PresenceDot: React.FC<PresenceDotProps> = React.memo(({
   playerId,
   playfabId,
   nick,
@@ -30,7 +30,10 @@ export const PresenceDot: React.FC<PresenceDotProps> = ({
   showPingAnimation = true,
   showTimeAgoText = false,
 }) => {
-  const presence = usePlayerPresence(playerId, {
+  // Quando status explícito é fornecido sem showTimeAgoText (ex.: próprio usuário no header),
+  // evita assinar o polling global de presença na nuvem (SEMED_PRESENCE_V3).
+  const shouldSubscribe = !explicitStatus || showTimeAgoText;
+  const presence = usePlayerPresence(shouldSubscribe ? playerId : undefined, {
     playfabId,
     nick,
     nickNormalized,
@@ -104,4 +107,5 @@ export const PresenceDot: React.FC<PresenceDotProps> = ({
       {dot}
     </span>
   );
-};
+});
+PresenceDot.displayName = "PresenceDot";

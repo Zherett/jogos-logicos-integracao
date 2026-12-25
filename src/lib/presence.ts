@@ -1647,7 +1647,7 @@ function subscribeGlobalPresence(cb: () => void): () => void {
       }
       void syncPresenceFromPlayFab();
       notifyAll();
-    }, 10000);
+    }, 30000);
 
     const onStorage = (e: StorageEvent) => {
       if (
@@ -1708,20 +1708,66 @@ export function usePlayerPresence(
     colorClass: string;
   } | null;
 } {
-  const [data, setData] = useState<PlayerPresenceRecord | null>(() =>
-    playerId ? getPlayerPresenceData(playerId, hints) : null
-  );
-  const [, setTick] = useState(0);
+  const [snapshot, setSnapshot] = useState<{
+    data: PlayerPresenceRecord | null;
+    status: PresenceStatus;
+    tooltip: string;
+    timeAgo: string;
+    activityKey: string;
+  }>(() => {
+    const initial = playerId ? getPlayerPresenceData(playerId, hints) : null;
+    const status = computePresenceStatus(initial);
+    const activity = getPlayerActivityDetails(initial);
+    return {
+      data: initial,
+      status,
+      tooltip: formatPresenceTooltip(status, initial),
+      timeAgo: formatPresenceTimeAgo(initial),
+      activityKey: activity ? `${activity.type}:${activity.label}:${activity.isIdle}` : "",
+    };
+  });
 
   useEffect(() => {
     if (!playerId) {
-      setData(null);
+      setSnapshot((prev) =>
+        prev.data === null && prev.status === "offline"
+          ? prev
+          : {
+              data: null,
+              status: "offline",
+              tooltip: formatPresenceTooltip("offline", null),
+              timeAgo: formatPresenceTimeAgo(null),
+              activityKey: "",
+            },
+      );
       return;
     }
 
     const refresh = () => {
-      setData(getPlayerPresenceData(playerId, hints));
-      setTick((t) => (t + 1) % 1_000_000);
+      const nextData = getPlayerPresenceData(playerId, hints);
+      const nextStatus = computePresenceStatus(nextData);
+      const nextTooltip = formatPresenceTooltip(nextStatus, nextData);
+      const nextTimeAgo = formatPresenceTimeAgo(nextData);
+      const nextAct = getPlayerActivityDetails(nextData);
+      const nextActKey = nextAct ? `${nextAct.type}:${nextAct.label}:${nextAct.isIdle}` : "";
+
+      setSnapshot((prev) => {
+        if (
+          prev.status === nextStatus &&
+          prev.tooltip === nextTooltip &&
+          prev.timeAgo === nextTimeAgo &&
+          prev.activityKey === nextActKey
+        ) {
+          return prev;
+        }
+        return {
+          data: nextData,
+          status: nextStatus,
+          tooltip: nextTooltip,
+          timeAgo: nextTimeAgo,
+          activityKey: nextActKey,
+        };
+      });
     };
 
     refresh();
@@ -1735,12 +1781,15 @@ export function usePlayerPresence(
     hints?.lastKnownActivityAt,
   ]);
 
-  const status = computePresenceStatus(data);
-  const tooltip = formatPresenceTooltip(status, data);
-  const timeAgo = formatPresenceTimeAgo(data);
-  const activityDetails = getPlayerActivityDetails(data);
+  const activityDetails = getPlayerActivityDetails(snapshot.data);
 
-  return { status, tooltip, timeAgo, data, activityDetails };
+  return {
+    status: snapshot.status,
+    tooltip: snapshot.tooltip,
+    timeAgo: snapshot.timeAgo,
+    data: snapshot.data,
+    activityDetails,
+  };
 }
 
 /**
@@ -1791,7 +1840,7 @@ export function usePresenceTracker(player?: {
           dispatchSessionTerminated(now);
           return;
         }
-        if (now - lastRemoteSessionCheckAt >= 20_000) {
+        if (now - lastRemoteSessionCheckAt >= 45_000) {
           lastRemoteSessionCheckAt = now;
           const expectedId = playerId;
           void validateActiveSessionRemote(expectedId).then((valid) => {
@@ -1883,7 +1932,7 @@ export function usePresenceTracker(player?: {
     const intervalId = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       pulse(false);
-    }, 30000);
+    }, 60000);
 
     return () => {
       cancelled = true;

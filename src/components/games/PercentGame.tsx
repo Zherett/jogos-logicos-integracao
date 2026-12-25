@@ -235,7 +235,7 @@ export function PercentGame({ onExit, onStatsChange, isRanked }: Props) {
       streakRef.current = nextStreak;
       setStreak(nextStreak);
       setBestStreak((b) => Math.max(b, nextStreak));
-      if (bonusOn && STREAK_MARKS.includes(nextStreak) && clock.bonus < BONUS_MAX) {
+      if (bonusOn && !isRanked && STREAK_MARKS.includes(nextStreak) && clock.bonus < BONUS_MAX) {
         clock.addBonus(BONUS_STEP);
         setBonusFlash(Date.now());
       }

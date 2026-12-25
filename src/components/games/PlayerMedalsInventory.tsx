@@ -26,6 +26,7 @@ import { MedalIcon } from "./MedalIcon";
 import { MedalDetailModal } from "./MedalDetailModal";
 import { Input } from "@/components/ui/input";
 import { loadRegistryReadOnly, type PlayerProfile, type GameStatRow } from "@/lib/playfab";
+import { loadAdminConfig } from "@/lib/game-codes";
 import { getCachedMedalPioneers } from "@/lib/medal-pioneers";
 
 interface Props {
@@ -79,9 +80,9 @@ export function PlayerMedalsInventory({
       const players = Object.values(reg)
         .map((a) => a?.profile)
         .filter((p): p is PlayerProfile => Boolean(p));
-      return getCachedMedalPioneers(players) ?? {};
+      return getCachedMedalPioneers(players, loadAdminConfig().persistedMedalPioneers) ?? {};
     } catch {
-      return getCachedMedalPioneers() ?? {};
+      return getCachedMedalPioneers(undefined, loadAdminConfig().persistedMedalPioneers) ?? {};
     }
   }, [unlockedMedals, profile?.id, profile?.xp]);
 

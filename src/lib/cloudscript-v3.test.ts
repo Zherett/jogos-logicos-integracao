@@ -243,7 +243,7 @@ describe("PlayFab CloudScript v3 (sandbox server-side)", () => {
       "STU_1",
     );
     assert.equal(info.ok, true);
-    assert.equal(info.version, "3.0.0");
+    assert.equal(info.version, "3.2.0");
     assert.ok(info.handlers.includes("AdminPurgeStudentAccount"));
     assert.ok(info.handlers.includes("ServerPurchaseCosmetic"));
 
@@ -643,6 +643,36 @@ describe("PlayFab CloudScript v3 (sandbox server-side)", () => {
       "REAL_STU_TK",
     );
     assert.equal(eco?.ok, false); // saldo 0
+
+    // Validações anti-cheat da v3.1.0 (RecordMatchResult incremental + RecordRankedMatch anti-AFK e 10 perfeitas)
+    const bigXp = env.callHandler<{ ok: boolean }>("RecordMatchResult", "STU_ANTI_CHEAT", {
+      gameId: "logica",
+      score: 100,
+      statistics: [{ StatisticName: "XP_Total", Value: 999999 }],
+    });
+    assert.equal(bigXp.ok, true);
+    assert.equal(
+      env.statsByPlayer.get("STU_ANTI_CHEAT")!.XP_Total,
+      500,
+      "RecordMatchResult deve limitar salto de XP por partida (impede XP_Total=999999 em 1 chamada)",
+    );
+
+    const afkRanked = env.callHandler<{ ok: boolean; pointsDelta: number; dailyBonusGranted: boolean }>(
+      "RecordRankedMatch",
+      "STU_ANTI_CHEAT",
+      {
+        seasonId: 1,
+        gameId: "logica",
+        score: 10,
+        correct: 1,
+        wrong: 0,
+        pointsDelta: 35,
+        dailyBonusAwarded: true,
+      },
+    );
+    assert.equal(afkRanked.ok, true);
+    assert.equal(afkRanked.pointsDelta, 2, "1 acerto + AFK na Ranqueada rende no máximo 2 pts (nunca 10 nem +25)");
+    assert.equal(afkRanked.dailyBonusGranted, false);
 
     const purged = await purgeStudentViaCloudScript(
       callBridge,

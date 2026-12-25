@@ -91,11 +91,29 @@ export function MinefieldGame({ onExit, onStatsChange, isRanked }: Props) {
   }
   useEffect(() => () => clearTimer(), []);
 
-  // Elapsed match clock
+  // Elapsed match clock (baseado em relógio de parede para não congelar ao trocar de aba)
   useEffect(() => {
     if (phase !== "playing" || finished) return;
-    const id = window.setInterval(() => setElapsed((e) => e + 1), 1000);
-    return () => window.clearInterval(id);
+    const startedAtWall = Date.now() - elapsed * 1000;
+    const syncElapsed = () => {
+      setElapsed(Math.max(0, Math.floor((Date.now() - startedAtWall) / 1000)));
+    };
+    const id = window.setInterval(syncElapsed, 1000);
+    const onVis = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        syncElapsed();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVis);
+    }
+    return () => {
+      window.clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVis);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, finished]);
 
   useEffect(() => {
@@ -181,17 +199,19 @@ export function MinefieldGame({ onExit, onStatsChange, isRanked }: Props) {
         timeLeftRef.current = answerSeconds;
         setTimeLeft(answerSeconds);
         clearTimer();
-        timerRef.current = window.setInterval(() => {
-          const nextTime = timeLeftRef.current - 1;
-          timeLeftRef.current = nextTime;
-          if (nextTime <= 0) {
-            setTimeLeft(0);
+        const deadlineWallMs = Date.now() + answerSeconds * 1000;
+        const tickCardTimer = () => {
+          const left = Math.max(0, Math.ceil((deadlineWallMs - Date.now()) / 1000));
+          if (left !== timeLeftRef.current) {
+            timeLeftRef.current = left;
+            setTimeLeft(left);
+          }
+          if (left <= 0) {
             clearTimer();
             handleTimeout();
-          } else {
-            setTimeLeft(nextTime);
           }
-        }, 1000);
+        };
+        timerRef.current = window.setInterval(tickCardTimer, 250);
       }
     }, 420);
   }
@@ -518,14 +538,18 @@ export function MinefieldGame({ onExit, onStatsChange, isRanked }: Props) {
             <Button
               variant="outline"
               className="rounded-2xl"
+              disabled={Boolean(openCard || flipping)}
               onClick={() => {
+                if (openCard || flipping) return;
                 clearTimer();
+                clearTimeouts();
                 // Na Ranqueada, impede encerrar prematuramente após 1 carta com vitória máxima (anti-farm 10/10 em 2s)
                 if (isRanked) {
                   onExit();
                   return;
                 }
-                if (correct === 0 && wrong === 0) {
+                // Anti-farm: exige ao menos 5 cartas viradas para encerrar contabilizando partida (menos que isso apenas sai)
+                if (revealed.size < 5 || (correct === 0 && wrong === 0)) {
                   onExit();
                 } else {
                   setFinished(true);

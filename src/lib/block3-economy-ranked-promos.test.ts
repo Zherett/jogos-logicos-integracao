@@ -106,32 +106,81 @@ describe("Bloco 3 — Integridade da Economia, Temporadas, Promo Codes e Ranquea
     }
   });
 
-  it("C-09: executeActivitySeasonReset incrementa pointsSpentTotal ao converter pointsBalance em moedas", () => {
+  it("C-09: executeActivitySeasonReset zera pointsBalance sem converter em moedas, preserva stats/contadores/pioneiros e revoga medalhas comuns", () => {
     const profile = makeStudentProfile({
       careerPoints: 200,
       pointsBalance: 120,
       pointsSpentTotal: 80,
       coins: 50,
       lifetimeCoins: 50,
+      xp: 800,
+      seasonXp: 800,
+      level: 4,
+      wins: 14,
+      matchesPlayed: 22,
+      distinctGamesPlayed: 3,
+      unlockedMedals: [
+        { medalId: "lvl_2", unlockedAt: "2026-06-10T12:00:00.000Z" },
+        { medalId: "beta_tester_bronze", unlockedAt: "2026-06-05T12:00:00.000Z" },
+        { medalId: "custom_evento_coari", unlockedAt: "2026-07-01T12:00:00.000Z" },
+      ],
     });
     const reg: Record<string, StoredAccount> = {
       alunoteste: {
         profile,
         passwordHash: "hash",
         unlocked: ["logica"],
-        stats: [],
+        stats: [
+          {
+            game_id: "logica",
+            mode: "solo",
+            plays: 22,
+            wins: 14,
+            best_score: 420,
+            best_level: 3,
+            flawless_wins: 5,
+          },
+        ],
         updatedAt: new Date().toISOString(),
       },
     };
     saveRegistry(reg);
     saveAdminConfig({ ...DEFAULT_ADMIN_CONFIG, activitySeasonId: 1, seasonId: 1 });
 
-    executeActivitySeasonReset({ isBetaEnd: false, newSeasonName: "Temporada 2" });
-    const after = loadRegistry().alunoteste.profile;
+    const nextCfg = executeActivitySeasonReset({ isBetaEnd: false, newSeasonName: "Temporada 2" });
+    const afterAcc = loadRegistry().alunoteste;
+    const after = afterAcc.profile;
+
+    // Saldo de pontos zerado SEM conversão em moedas
     assert.equal(after.pointsBalance, 0);
-    assert.equal(after.pointsSpentTotal, 200);
-    assert.equal(after.coins, 170);
-    assert.equal(Math.max(0, (after.careerPoints ?? 0) - (after.pointsSpentTotal ?? 0)), 0);
+    assert.equal(after.pointsSpentTotal, 80);
+    assert.equal(after.coins, 50);
+    assert.equal(after.careerPoints, 200);
+
+    // XP e Nível zerados
+    assert.equal(after.xp, 0);
+    assert.equal(after.seasonXp, 0);
+    assert.equal(after.level, 1);
+
+    // Estatísticas por jogo e contadores gerais mantidos
+    assert.equal(afterAcc.stats.length, 1);
+    assert.equal(afterAcc.stats[0].plays, 22);
+    assert.equal(after.wins, 14);
+    assert.equal(after.matchesPlayed, 22);
+    assert.equal(after.distinctGamesPlayed, 3);
+
+    // Medalha comum revogada; especial + customizada preservadas
+    const medalIds = (after.unlockedMedals ?? []).map((m) => m.medalId);
+    assert.equal(medalIds.includes("lvl_2"), false);
+    assert.equal(medalIds.includes("beta_tester_bronze"), true);
+    assert.equal(medalIds.includes("custom_evento_coari"), true);
+
+    // Pioneiro da medalha comum revogada foi persistido permanentemente na config
+    assert.equal(nextCfg.persistedMedalPioneers?.["lvl_2"]?.studentId, profile.id);
+
+    // Baseline de temporada gravado para evitar re-desbloqueio fantasma
+    assert.equal(after.seasonMedalBaseline?.matchesPlayed, 22);
+    assert.equal(after.seasonMedalBaseline?.byGame?.["logica"]?.plays, 22);
   });
 
   it("C-10: deductPaidTournamentPoints até 0 não sofre estorno para bestTournamentPoints no mesmo dia nem no dia seguinte", async () => {

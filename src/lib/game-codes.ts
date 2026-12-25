@@ -172,8 +172,21 @@ export interface PlatformAdminConfig {
   activitySeasonName?: string;
   activitySeasonStartAt?: string;
   activitySeasonEndAt?: string | null;
-  activitySeasonDurationDays?: number; // Padrão pós-beta: 60 dias (2 meses)
-  isBetaActive?: boolean; // Padrão atual: true (finaliza em 15/11/2026 às 23:59:59)
+  activitySeasonDurationDays?: number; // Padrão anual: 365/366 dias (encerra em 31/12 23:59:59 Coari/AM)
+  activitySeasonCycleMode?: "annual" | "days";
+  isBetaActive?: boolean; // Padrão atual: true
+  /** Registro histórico permanente de Pioneiros de Medalha (preservado mesmo após revogação de medalhas comuns no reset anual) */
+  persistedMedalPioneers?: Record<string, {
+    medalId: string;
+    studentId: string;
+    studentNick: string;
+    studentFullName: string;
+    studentSchool: string;
+    studentGrade?: string | null;
+    studentTurma?: string | null;
+    unlockedAt: string;
+    timestampMs: number;
+  }>;
 
   /** --- GESTÃO SEPARADA: TEMPORADA DE RANQUEADA (TORNEIO COMPETITIVO) --- */
   rankedSeasonId?: number;
@@ -434,8 +447,10 @@ export const DEFAULT_ADMIN_CONFIG: PlatformAdminConfig = {
   activitySeasonName: "Temporada 1 Beta • SEMED Coari",
   activitySeasonStartAt: "2026-11-01T00:00:00.000Z",
   activitySeasonEndAt: null,
-  activitySeasonDurationDays: 60,
+  activitySeasonDurationDays: 365,
+  activitySeasonCycleMode: "annual",
   isBetaActive: true,
+  persistedMedalPioneers: {},
   rankedSeasonId: 1,
   rankedSeasonName: "Temporada 1 Ranqueada • SEMED Coari",
   rankedSeasonStartAt: "2026-11-01T00:00:00.000Z",

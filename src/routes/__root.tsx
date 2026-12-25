@@ -11,7 +11,7 @@ import { ProgressionCelebrationModal } from "@/components/games/ProgressionCeleb
 
 function NotFoundComponent() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <div className="flex min-h-dvh items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-7xl font-bold text-foreground">404</h1>
         <h2 className="mt-4 text-xl font-semibold text-foreground">Página não encontrada</h2>
@@ -31,18 +31,28 @@ function NotFoundComponent() {
   );
 }
 
+function isChunkLoadLikeError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return /ChunkLoadError|Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk/i.test(
+    msg,
+  );
+}
+
 function ErrorComponent({ error, reset }: ErrorComponentProps) {
   console.error(error);
   const router = useRouter();
+  const isChunkErr = isChunkLoadLikeError(error);
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <div className="flex min-h-dvh items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
-          Não foi possível carregar esta página
+          {isChunkErr ? "Nova versão disponível!" : "Não foi possível carregar esta página"}
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Ocorreu um erro inesperado. Você pode tentar recarregar ou voltar ao menu inicial.
+          {isChunkErr
+            ? "A plataforma foi atualizada recentemente. Clique em atualizar para carregar os arquivos mais novos."
+            : "Ocorreu um erro inesperado. Você pode tentar recarregar ou voltar ao menu inicial."}
         </p>
         {Boolean(error) && import.meta.env.DEV && (
           <details className="mt-3 text-left">
@@ -57,12 +67,16 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button
             onClick={() => {
+              if (isChunkErr && typeof window !== "undefined") {
+                window.location.reload();
+                return;
+              }
               router.invalidate();
               reset();
             }}
             className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
-            Tentar novamente
+            {isChunkErr ? "Atualizar plataforma" : "Tentar novamente"}
           </button>
           <Link
             to="/"

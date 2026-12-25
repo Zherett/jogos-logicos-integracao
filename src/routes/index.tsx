@@ -2,13 +2,20 @@ import { createFileRoute } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@/components/games/Menu";
 import { getGameRegistration } from "@/lib/game-registry";
-import { CodeGate } from "@/components/games/CodeGate";
 import { loadUnlocked } from "@/lib/game-codes";
 import { usePlayerAuth } from "@/lib/player-auth";
 import { PlayerMenu } from "@/components/games/PlayerMenu";
-import { MedalUnlockNotification } from "@/components/games/MedalUnlockNotification";
 import { ChristmasSnowOverlay } from "@/components/games/ChristmasEffects";
 import { shouldShowChristmasSnow } from "@/lib/seasonal-effects";
+
+const CodeGate = lazy(() =>
+  import("@/components/games/CodeGate").then((m) => ({ default: m.CodeGate })),
+);
+const MedalUnlockNotification = lazy(() =>
+  import("@/components/games/MedalUnlockNotification").then((m) => ({
+    default: m.MedalUnlockNotification,
+  })),
+);
 
 const PlayerAuthDialog = lazy(() =>
   import("@/components/games/PlayerAuthDialog").then((m) => ({ default: m.PlayerAuthDialog })),
@@ -49,7 +56,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { Sparkles, Swords } from "lucide-react";
 import {
-  heartbeatOnlinePlayer,
   getX1LobbySnapshot,
   getX1Room,
   joinX1RoomAsync,
@@ -59,9 +65,9 @@ import {
   type X1Room,
   type X1DirectInvite,
 } from "@/lib/x1-challenge";
+import { clearLastMatch } from "@/lib/game-storage";
 import { playTone } from "@/lib/sound";
 import {
-  getLocalUserLastActiveAt,
   setPlayerCurrentActivity,
   usePresenceTracker,
 } from "@/lib/presence";
@@ -82,8 +88,8 @@ import {
   getAuthoritativeNow,
   syncActiveProfileChangeToPlayFab,
 } from "@/lib/playfab";
-import integracaoPreto from "@/assets/integracao-preto.jpg";
-import semed from "@/assets/semed.png";
+import integracaoPreto from "@/assets/integracao-preto-sm.jpg";
+import semed from "@/assets/semed-sm.png";
 import {
   computeMatchDisplayXp,
   isAdminOrTestAccount,
@@ -340,14 +346,15 @@ function Index() {
   }, [view]);
 
   // Instantly re-render when ADM updates enabled/disabled games or lock gates
+  const authRefresh = auth.refresh;
   useEffect(() => {
     const handleCfgUpdate = () => {
       refreshLocal();
-      void auth.refresh();
+      void authRefresh();
     };
     window.addEventListener("desafios:admin-config-updated", handleCfgUpdate);
     return () => window.removeEventListener("desafios:admin-config-updated", handleCfgUpdate);
-  }, [auth]);
+  }, [authRefresh]);
 
   // Track user presence and activity (Verde < 5min, Cinza 5-10min, Vermelho > 10min)
   usePresenceTracker(
@@ -392,34 +399,54 @@ function Index() {
     }
   }, [view, activeRankedGameId, activeX1Room, tournamentOpen, x1Open]);
 
-  // Keep logged-in student visible in the online players list across the platform
+  // Verifica convites X1 de forma leve (somente leitura) apenas quando elegível e a Arena X1 está aberta.
+  // Evita heartbeat/escrita no LobbySnapshot a partir do Menu Principal (previne HTTP 429/409 com 100+ alunos).
   useEffect(() => {
     if (!auth.profile) return;
-    // Durante partida X1 ativa (activeX1Room) ou partida solo fora do menu, NÃO gera tráfego de lobby
-    // para evitar re-upload do LobbySnapshot inteiro a cada 8s competindo com o canal da sala X1.
     if (activeX1Room?.code) return;
-    if (view !== "menu" && !x1Open) return;
+    if (view !== "menu" || x1Open) return;
 
     const p = auth.profile;
-    const pulse = () => {
+    const isAdminBypass = isAdminOrTestAccount(p, auth.isAdmin);
+    const isArenaClosed =
+      !isAdminBypass &&
+      (auth.adminConfig.x1Enabled === false || Boolean(auth.adminConfig.x1ArenaClosed));
+    if (isArenaClosed) return;
+    if (!isAdminBypass && (p.level ?? 1) < X1_MIN_LEVEL) return;
+
+    const pollReadOnly = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      heartbeatOnlinePlayer({
-        playerId: p.id,
-        nick: p.nick,
-        fullName: p.full_name,
-        school: p.school,
-        level: p.level,
-        stage: stageForPlayer(p.school, null, new Date(), p.ageStage, p.grade).id,
-        inRoomCode: null,
-        lastActiveAt: getLocalUserLastActiveAt(),
-      });
+      const openNow =
+        isAdminBypass ||
+        Boolean(auth.adminConfig.x1ForceOpen) ||
+        isX1WindowOpen(
+          getAuthoritativeNow(),
+          auth.adminConfig.x1OpenHour ?? 7,
+          auth.adminConfig.x1CloseHour ?? 19,
+        );
+      if (!openNow) return;
       void syncX1WithPlayFabCloud(null);
     };
-    pulse();
-    const id = window.setInterval(pulse, 10000);
-    return () => window.clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auth.profile?.id, activeX1Room?.code, view, x1Open]);
+    const jitterMs = Math.floor(Math.random() * 5000);
+    const initialTimer = window.setTimeout(pollReadOnly, 2500 + jitterMs);
+    const id = window.setInterval(pollReadOnly, 45_000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(id);
+    };
+  }, [
+    auth.profile?.id,
+    auth.profile?.level,
+    auth.isAdmin,
+    auth.adminConfig.x1Enabled,
+    auth.adminConfig.x1ArenaClosed,
+    auth.adminConfig.x1ForceOpen,
+    auth.adminConfig.x1OpenHour,
+    auth.adminConfig.x1CloseHour,
+    activeX1Room?.code,
+    view,
+    x1Open,
+  ]);
 
   // Persiste e restaura sala X1 ativa em caso de F5 acidental ou retorno do celular
   useEffect(() => {
@@ -640,7 +667,7 @@ function Index() {
   );
 
   return (
-    <div className="relative min-h-screen">
+    <div className="relative min-h-dvh">
       {/* Neve curta sazonal apenas na página inicial fora dos jogos (aba Jogos e aba Novidades) */}
       {showHomeChristmasSnow && (
         <ChristmasSnowOverlay
@@ -665,12 +692,16 @@ function Index() {
                   <img
                     src={integracaoPreto}
                     alt="Logo do Projeto INTEGRAÇÃO"
+                    width={50}
+                    height={28}
                     decoding="async"
                     className="h-6 sm:h-7 w-auto object-contain rounded-sm dark:brightness-110"
                   />
                   <img
                     src={semed}
                     alt="Logo da SEMED Coari"
+                    width={55}
+                    height={28}
                     decoding="async"
                     className="h-6 sm:h-7 w-auto object-contain rounded-sm dark:brightness-110"
                   />
@@ -696,16 +727,18 @@ function Index() {
       )}
 
       {view === "menu" && showGate && (
-        <CodeGate
-          hasGames={visibleUnlockedCount > 0}
-          onUnlocked={(game) => {
-            const list = loadUnlocked();
-            setUnlocked(list);
-            void auth.unlockGames(game ? [game] : list);
-            setAddingCode(false);
-          }}
-          onBack={() => setAddingCode(false)}
-        />
+        <Suspense fallback={<div className="py-16 text-center text-sm text-muted-foreground">Carregando...</div>}>
+          <CodeGate
+            hasGames={visibleUnlockedCount > 0}
+            onUnlocked={(game) => {
+              const list = loadUnlocked();
+              setUnlocked(list);
+              void auth.unlockGames(game ? [game] : list);
+              setAddingCode(false);
+            }}
+            onBack={() => setAddingCode(false)}
+          />
+        </Suspense>
       )}
       {view === "menu" && (!mounted || auth.loading) && (
         <div className="py-24 text-center text-sm font-semibold text-muted-foreground">
@@ -889,6 +922,7 @@ function Index() {
             open={tournamentOpen}
             onOpenChange={setTournamentOpen}
             onStartRankedEntry={(gameId) => {
+              clearLastMatch(gameId);
               setActiveX1Room(null);
               setActiveRankedGameId(gameId);
               setView(gameId);
@@ -904,7 +938,9 @@ function Index() {
         </Suspense>
       )}
 
-      <MedalUnlockNotification />
+      <Suspense fallback={null}>
+        <MedalUnlockNotification />
+      </Suspense>
 
       {/* Modal Sobreposto de Desafio Direto X1 Recebido */}
       <Dialog

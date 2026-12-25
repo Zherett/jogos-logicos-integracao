@@ -152,7 +152,7 @@ export function LogicGame({ onExit, onStatsChange, isRanked }: Props) {
       playCorrect();
       setFeedback("correct");
       setCorrect((c) => c + 1);
-      if (bonusOn) clock.addBonus();
+      if (bonusOn && !isRanked) clock.addBonus();
       const newStreak = streak + 1;
       const willLevelUp = newStreak >= LEVEL_UP_STREAK && level < MAX_LEVEL;
       if (willLevelUp) {

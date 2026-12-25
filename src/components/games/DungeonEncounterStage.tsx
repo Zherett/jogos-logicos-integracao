@@ -148,7 +148,7 @@ export function DungeonEncounterStage({
   const [selectedNoteIdx, setSelectedNoteIdx] = useState<number | null>(null);
   const [trapPreviewing, setTrapPreviewing] = useState(false);
   const [trapPicked, setTrapPicked] = useState<number[]>([]);
-  const [trapHitIndex, setTrapHitIndex] = useState<number | null>(null);
+  const [trapHitIndices, setTrapHitIndices] = useState<number[]>([]);
   const [cleanedSpots, setCleanedSpots] = useState<string[]>([]);
 
   // Estado do Guardião (3 fases)
@@ -244,7 +244,7 @@ export function DungeonEncounterStage({
   }
 
   function handleDamage(rawDamage: number, reason: string) {
-    if (!run) return;
+    if (stageLockRef.current || isBusy || defeatSummary || guardianVictory || !run) return;
     playTone(210, 0.18, "sawtooth", 0.08);
     setEncounterErrors((e) => e + 1);
     const dmgRes = applyEncounterDamage(run, rawDamage, bonuses);
@@ -253,7 +253,14 @@ export function DungeonEncounterStage({
       : `💥 -${dmgRes.damageTaken} HP! (${reason})`;
     setFeedbackMsg(logMsg);
 
-    const updatedRun = appendLog(dmgRes.run, logMsg);
+    const updatedRun = appendLog(
+      {
+        ...dmgRes.run,
+        activeEncounterId: currentEncounter?.id ?? dmgRes.run.activeEncounterId ?? null,
+        activeEncounterErrors: (dmgRes.run.activeEncounterErrors ?? 0) + 1,
+      },
+      logMsg,
+    );
     if (updatedRun.hp <= 0) {
       stageLockRef.current = true;
       const stateWithDeadRun: PlayerDungeonState = {
@@ -354,9 +361,10 @@ export function DungeonEncounterStage({
       return;
     }
 
+    const effectiveEncounterErrors = Math.max(encounterErrors, run.activeEncounterErrors ?? 0);
     const updatedEncounters = run.encounters.map((e) =>
       e.id === currentEncounter.id
-        ? { ...e, completed: true, flawless: encounterErrors === 0 }
+        ? { ...e, completed: true, flawless: effectiveEncounterErrors === 0 }
         : e,
     );
     const nextIdx = updatedEncounters.findIndex((e) => !e.completed);
@@ -370,6 +378,8 @@ export function DungeonEncounterStage({
       tempCoins: run.tempCoins + rolled.coins,
       tempXp: run.tempXp + rolled.xp,
       pendingLootMultiplier: options?.nextPendingMult ?? 1,
+      activeEncounterId: null,
+      activeEncounterErrors: 0,
     };
     nextRun = appendLog(
       nextRun,
@@ -392,12 +402,27 @@ export function DungeonEncounterStage({
   }
 
   function startEncounterInteraction(enc: DungeonFloorEncounter) {
-    if (isBusy || stageLockRef.current) return;
+    if (isBusy || stageLockRef.current || !run) return;
     setFeedbackMsg(null);
-    setEncounterErrors(0);
+    // Preserva erros caso o jogador tenha recarregado durante o mesmo encontro (anti-save-scum de cura)
+    const persistedErrors =
+      run.activeEncounterId === enc.id ? Math.max(0, run.activeEncounterErrors ?? 0) : 0;
+    setEncounterErrors(persistedErrors);
     setQuestionData(null);
     setPuzzleData(null);
     setInteractionData(null);
+
+    if (run.activeEncounterId !== enc.id) {
+      onUpdateState({
+        ...dungeonState,
+        currentRun: {
+          ...run,
+          activeEncounterId: enc.id,
+          activeEncounterErrors: persistedErrors,
+        },
+        updatedAt: new Date().toISOString(),
+      });
+    }
 
     if (enc.kind === "combat") {
       const m = DUNGEON_MONSTERS.find((item) => item.id === enc.monsterId);
@@ -444,7 +469,7 @@ export function DungeonEncounterStage({
         setSelectedNoteIdx(null);
       } else if (inter.kind === "trap_tiles") {
         setTrapPicked([]);
-        setTrapHitIndex(null);
+        setTrapHitIndices([]);
         setTrapPreviewing(true);
         if (trapTimerRef.current) window.clearTimeout(trapTimerRef.current);
         trapTimerRef.current = window.setTimeout(() => {
@@ -844,8 +869,14 @@ export function DungeonEncounterStage({
               type="button"
               size="sm"
               variant="secondary"
+              disabled={stepPhase === "active" || isBusy}
+              title={
+                stepPhase === "active"
+                  ? "Conclua o desafio atual antes de pausar a expedição."
+                  : undefined
+              }
               onClick={onPauseAndExit}
-              className="h-8 rounded-xl text-xs font-bold bg-black/40 hover:bg-black/60 text-white border border-white/20"
+              className="h-8 rounded-xl text-xs font-bold bg-black/40 hover:bg-black/60 text-white border border-white/20 disabled:opacity-45"
             >
               <PauseCircle className="h-3.5 w-3.5 mr-1" /> Pausar
             </Button>
@@ -1320,7 +1351,9 @@ export function DungeonEncounterStage({
                         </div>
                         <Button
                           type="button"
+                          disabled={isBusy}
                           onClick={() => {
+                            if (isBusy || stageLockRef.current) return;
                             if (validateFitKey(keyPins, interactionData.targetPins)) {
                               completeCurrentEncounter("Fechadura destrancada!");
                             } else {
@@ -1376,7 +1409,9 @@ export function DungeonEncounterStage({
                         </div>
                         <Button
                           type="button"
+                          disabled={isBusy}
                           onClick={() => {
+                            if (isBusy || stageLockRef.current) return;
                             if (validateAlignNotes(notesOrder)) {
                               completeCurrentEncounter("Notas alinhadas em harmonia!");
                             } else {
@@ -1401,7 +1436,9 @@ export function DungeonEncounterStage({
                               key={idx}
                               type="button"
                               variant="outline"
+                              disabled={isBusy}
                               onClick={() => {
+                                if (isBusy || stageLockRef.current) return;
                                 if (idx === interactionData.correctIndex) {
                                   completeCurrentEncounter(`Engrenagem ${teeth} calibrada!`);
                                 } else {
@@ -1429,15 +1466,18 @@ export function DungeonEncounterStage({
                           {Array.from({ length: 9 }, (_, idx) => {
                             const isTrap = interactionData.trapIndices.includes(idx);
                             const isPickedSafe = trapPicked.includes(idx);
-                            const isBlownTrap = trapHitIndex === idx;
+                            const isBlownTrap = trapHitIndices.includes(idx);
                             return (
                               <button
                                 key={idx}
                                 type="button"
-                                disabled={trapPreviewing || isPickedSafe}
+                                disabled={isBusy || trapPreviewing || isPickedSafe || isBlownTrap}
                                 onClick={() => {
+                                  if (isBusy || stageLockRef.current || isBlownTrap) return;
                                   if (isTrap) {
-                                    setTrapHitIndex(idx);
+                                    setTrapHitIndices((prev) =>
+                                      prev.includes(idx) ? prev : [...prev, idx],
+                                    );
                                     handleDamage(14, "Você pisou em uma placa de pressão!");
                                     return;
                                   }
@@ -1659,7 +1699,9 @@ export function DungeonEncounterStage({
                         </div>
                         <Button
                           type="button"
+                          disabled={isBusy}
                           onClick={() => {
+                            if (isBusy || stageLockRef.current) return;
                             if (validateFitKey(keyPins, interactionData.targetPins)) {
                               playTone(700, 0.14, "triangle", 0.08);
                               setBossPhase(3);
@@ -1689,6 +1731,11 @@ export function DungeonEncounterStage({
                             {puzzleData.inputs.B ? "V" : "F"} → [{puzzleData.gate2}] C=
                             {puzzleData.inputs.C ? "V" : "F"} = ?
                           </div>
+                          {(String(puzzleData.gate1) === "XOR" || String(puzzleData.gate2) === "XOR") && (
+                            <p className="font-sans text-[11px] text-amber-600 dark:text-amber-300">
+                              💡 Dica: <b>XOR</b> (OU exclusivo) só é <b>V</b> quando os dois lados são <b>diferentes</b>.
+                            </p>
+                          )}
                         </div>
                         <div className="grid grid-cols-2 gap-2.5">
                           {puzzleData.options.map((opt, idx) => (

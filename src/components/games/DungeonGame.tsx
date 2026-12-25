@@ -181,6 +181,9 @@ export function DungeonGame({ onExit }: DungeonGameProps) {
   );
 
   const allPlayersRankings = useMemo(() => {
+    if (activeTab !== "ranking") {
+      return { depthRanking: [], explorerRanking: [] };
+    }
     const playersList = getAllRegisteredPlayers(false)
       .filter((p) => !isAdminOrTestAccount(p))
       .map((p) => {
@@ -259,7 +262,7 @@ export function DungeonGame({ onExit }: DungeonGameProps) {
           let grantedXpOut = 0;
           let wasCappedOut = false;
 
-          await auth.updateDungeonProfile((p) => {
+          const updatedProfile = await auth.updateDungeonProfile((p) => {
             const nextProfile = {
               ...p,
               dungeonState: stampedState,
@@ -351,6 +354,13 @@ export function DungeonGame({ onExit }: DungeonGameProps) {
 
             return nextProfile;
           });
+          if (!updatedProfile) {
+            setStatusBanner({
+              tone: "error",
+              text: "Não foi possível salvar na nuvem. Verifique sua conexão ou faça login novamente.",
+            });
+            return false;
+          }
           extraRewards?.onXpSettled?.(grantedXpOut, wasCappedOut);
           return true;
         } finally {
@@ -393,7 +403,7 @@ export function DungeonGame({ onExit }: DungeonGameProps) {
     void persistDungeonState(nextState);
   }
 
-  function handleStartPortal(startFloor: number) {
+  async function handleStartPortal(startFloor: number) {
     if (mutatingRef.current) return;
     if (!equippedValidation.valid) {
       setStatusBanner({
@@ -418,8 +428,10 @@ export function DungeonGame({ onExit }: DungeonGameProps) {
       return;
     }
     setStatusBanner(null);
-    void persistDungeonState(res.state);
-    setInRunView(true);
+    const ok = await persistDungeonState(res.state);
+    if (ok) {
+      setInRunView(true);
+    }
   }
 
   function handleResumeRun() {
@@ -935,10 +947,16 @@ export function DungeonGame({ onExit }: DungeonGameProps) {
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={isMutating}
+                  disabled={isMutating || Boolean(dungeonState.currentRun?.activeEncounterId)}
+                  title={
+                    dungeonState.currentRun?.activeEncounterId
+                      ? "Conclua o desafio em andamento antes de extrair a mochila."
+                      : undefined
+                  }
                   onClick={async () => {
-                    if (mutatingRef.current) return;
+                    if (mutatingRef.current || dungeonState.currentRun?.activeEncounterId) return;
                     const ext = extractDungeonRun(dungeonState);
+                    if (ext.state.currentRun) return;
                     const ok = await persistDungeonState(ext.state, {
                       coins: ext.coinsEarned,
                       xp: ext.xpEarned,
@@ -951,7 +969,9 @@ export function DungeonGame({ onExit }: DungeonGameProps) {
                   }}
                   className="rounded-xl font-bold"
                 >
-                  Extrair Mochila (100%)
+                  {dungeonState.currentRun?.activeEncounterId
+                    ? "Conclua o desafio p/ Extrair"
+                    : "Extrair Mochila (100%)"}
                 </Button>
                 <Button
                   type="button"

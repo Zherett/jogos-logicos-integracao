@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ImageOff, Lock, Sparkles } from "lucide-react";
 import {
   CARD_RARITY_META,
@@ -19,7 +19,7 @@ interface CollectibleCardViewProps {
   onClick?: () => void;
 }
 
-export function CollectibleCardView({
+export const CollectibleCardView = React.memo(function CollectibleCardView({
   card,
   count,
   isNew = false,
@@ -36,6 +36,7 @@ export function CollectibleCardView({
   const hasValidUrl = isValidCardMediaUrl(card.imageUrl) && !imgError;
   const isFoil = Boolean(card.isFoil) && !locked;
   const useContainBlur = (card.imageFit ?? "contain-blur") === "contain-blur";
+  const isGifUrl = /\.gif(\?|#|$)/i.test(card.imageUrl ?? "");
 
   return (
     <div
@@ -82,7 +83,7 @@ export function CollectibleCardView({
           aria-hidden={locked || undefined}
           className={`font-display font-extrabold tracking-tight leading-tight line-clamp-2 ${
             compact ? "text-[11px] sm:text-xs" : "text-xs sm:text-sm"
-          } ${locked ? "blur-[7px] opacity-35" : ""}`}
+          } ${locked ? "opacity-30" : ""}`}
         >
           {locked ? "Carta Secreta" : card.name.trim() || "Nome da Carta"}
         </h4>
@@ -97,18 +98,19 @@ export function CollectibleCardView({
         {locked ? (
           <div
             aria-hidden="true"
-            className="h-full w-full scale-125 bg-gradient-to-br from-slate-400/50 via-slate-600/40 to-slate-800/60 blur-2xl"
+            className="h-full w-full bg-gradient-to-br from-slate-500/40 via-slate-700/50 to-slate-900/70"
           />
         ) : hasValidUrl ? (
           <>
-            {useContainBlur && (
+            {/* Fundo blur somente em desktop e fora de GIFs (evita duplicar decodificação/VRAM no celular) */}
+            {useContainBlur && !isGifUrl && (
               <img
                 src={card.imageUrl}
                 alt=""
                 aria-hidden="true"
                 loading="lazy"
                 decoding="async"
-                className="pointer-events-none absolute -inset-3 h-[calc(100%+1.5rem)] w-[calc(100%+1.5rem)] object-cover blur-xl saturate-150 brightness-90"
+                className="hidden sm:block pointer-events-none absolute -inset-3 h-[calc(100%+1.5rem)] w-[calc(100%+1.5rem)] object-cover blur-xl saturate-150 brightness-90"
               />
             )}
             <img
@@ -146,7 +148,7 @@ export function CollectibleCardView({
         )}
       </div>
 
-      {/* 3. Caixa de Descrição Ampliada (estendida para cima e para baixo) */}
+      {/* 3. Caixa de Descrição Ampliada */}
       <div
         className={`relative z-20 flex flex-1 flex-col justify-start rounded-xl border shadow-inner ${meta.innerBoxClass} ${
           compact ? "min-h-[3.25rem] p-2" : "min-h-[6.75rem] p-2.5"
@@ -157,7 +159,7 @@ export function CollectibleCardView({
           aria-hidden={locked || undefined}
           className={`text-justify hyphens-auto leading-snug text-slate-700 dark:text-slate-200/95 ${
             compact ? "text-[10px] line-clamp-3" : "text-[11px] sm:text-xs line-clamp-6"
-          } ${locked ? "blur-[7px] opacity-35" : ""}`}
+          } ${locked ? "opacity-30" : ""}`}
         >
           {locked
             ? "Conteúdo oculto até esta carta ser revelada em um pacote."
@@ -165,17 +167,17 @@ export function CollectibleCardView({
         </p>
       </div>
 
-      {/* Sobreposição total de bloqueio com blur intenso para cartas ainda não reveladas */}
+      {/* Sobreposição leve (sem backdrop-blur-xl) para alto FPS em GPUs Android simples */}
       {locked && (
-        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-1.5 bg-slate-950/60 backdrop-blur-xl">
-          <div className="grid h-11 w-11 place-items-center rounded-full border border-white/20 bg-slate-900/85 text-white/85 shadow-lg">
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-1.5 bg-slate-950/82">
+          <div className="grid h-11 w-11 place-items-center rounded-full border border-white/20 bg-slate-900/95 text-white/85 shadow-lg">
             <Lock className="h-5 w-5" />
           </div>
-          <span className="rounded-full border border-white/15 bg-slate-900/85 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white/85 shadow-sm">
+          <span className="rounded-full border border-white/15 bg-slate-900/95 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white/85 shadow-sm">
             Não Revelada
           </span>
         </div>
       )}
     </div>
   );
-}
+});

@@ -17,6 +17,7 @@ import {
   type NewspaperAccentTone,
 } from "@/lib/newspaper";
 import { getAllRegisteredPlayers } from "@/lib/playfab";
+import { loadAdminConfig } from "@/lib/game-codes";
 import { getOfficialNow } from "@/lib/official-time";
 import { loadGameRecords } from "@/lib/game-records";
 import { getCachedMedalPioneers } from "@/lib/medal-pioneers";
@@ -124,7 +125,7 @@ export function DynamicNewspaper() {
     void refreshTick;
     const players = getAllRegisteredPlayers();
     const records = loadGameRecords();
-    const pioneers = getCachedMedalPioneers(players);
+    const pioneers = getCachedMedalPioneers(players, loadAdminConfig().persistedMedalPioneers);
     return generateNewspaperArticles({
       players,
       records,

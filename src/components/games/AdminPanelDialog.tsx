@@ -46,6 +46,7 @@ import {
   Gift,
 } from "lucide-react";
 import {
+  computeAnnualActivitySeasonDates,
   computeMonthlyTournamentDates,
   computeSeasonDates,
   extendSeasonDate,
@@ -565,8 +566,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
 
   // Pioneiros de medalhas (primeiro aluno da rede a conquistar cada medalha)
   const pioneersMap = useMemo(() => {
-    return getCachedMedalPioneers(registeredStudents);
-  }, [registeredStudents]);
+    return getCachedMedalPioneers(registeredStudents, draft.persistedMedalPioneers);
+  }, [registeredStudents, draft.persistedMedalPioneers]);
 
   // Identificação de medalhas já atreladas a eventos ativos
   const activeLinkedMedalIds = useMemo(() => {
@@ -654,17 +655,12 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (isPresenceTab) {
         void syncPresenceFromPlayFab();
-        const roster =
-          registeredStudentsRef.current.length > 0
-            ? registeredStudentsRef.current
-            : getAllRegisteredPlayers();
-        void syncPresenceFromUserData(roster);
         setPresenceTick((t) => t + 1);
       }
       if (isX1Tab) {
         void syncX1WithPlayFabCloud();
       }
-    }, 15_000);
+    }, 30_000);
 
     return () => {
       window.removeEventListener(PRESENCE_UPDATED_EVENT, onPresenceChange);
@@ -1241,6 +1237,14 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
   }
 
   // --- ATIVIDADES (GERAL & BETA) HANDLERS ---
+  const handleSelectActivityAnnualPreset = () => {
+    const baseStart = parseDatetimeLocal(activityStartInput) || new Date();
+    const annual = computeAnnualActivitySeasonDates(undefined, baseStart);
+    setActivityDurationDays(annual.durationDays);
+    setActivityStartInput(toDatetimeLocalString(annual.start));
+    setActivityEndInput(toDatetimeLocalString(annual.end));
+  };
+
   const handleSelectActivityPreset = (days: number) => {
     setActivityDurationDays(days);
     const baseStart = parseDatetimeLocal(activityStartInput) || new Date();
@@ -1290,18 +1294,18 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
     });
     setConfirmBetaResetNow(false);
     onConfigSaved?.();
-    flashSaved("Fase Beta finalizada com sucesso! 120 medalhas revogadas, 25 preservadas e pontos convertidos em moedas!");
+    flashSaved("Fase Beta finalizada! Medalhas comuns revogadas (25 especiais + customizadas mantidas), estatísticas e pioneiros preservados.");
   };
 
   const executeRegularActivityResetAction = async () => {
     await auth.triggerActivitySeasonReset({
       isBetaEnd: false,
       newSeasonName: `Temporada ${(draft.activitySeasonId ?? 1) + 1} de Atividades • SEMED Coari`,
-      reason: "Reset regular da Temporada de Atividades pelo Administrador",
+      reason: "Reset anual da Temporada de Atividades pelo Administrador",
     });
     setConfirmActivityResetNow(false);
     onConfigSaved?.();
-    flashSaved("Nova Temporada de Atividades iniciada! Nível reiniciado e pontos convertidos em moedas.");
+    flashSaved("Nova Temporada Anual iniciada! XP, nível e saldo de pontos zerados; estatísticas, pioneiros e medalhas especiais preservados.");
   };
 
   // --- RANQUEADA HANDLERS ---
@@ -4084,45 +4088,41 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                   {/* Regras e Diretrizes do Reset de Atividades */}
                   <div className="rounded-2xl border border-indigo-500/20 bg-indigo-500/5 p-4 space-y-2 text-xs">
                     <div className="font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
-                      <Info className="h-4 w-4" /> Diretrizes e Regras de Reset da Temporada de Atividades
+                      <Info className="h-4 w-4" /> Diretrizes e Regras de Reset da Temporada de Atividades (Anual — 31/12)
                     </div>
-                    {draft.isBetaActive !== false ? (
-                      <ul className="list-disc list-inside space-y-1 text-muted-foreground leading-relaxed">
-                        <li>
-                          <b className="text-foreground">Fase Beta finaliza em 15/11 às 23:59:59:</b> No reset do Beta, todos os níveis e XPs voltam para 1 (0 XP).
-                        </li>
-                        <li>
-                          <b className="text-foreground">Revogação de 120 medalhas de atividades:</b> As medalhas de jogos e níveis são retiradas para permitir novos pioneiros na temporada seguinte.
-                        </li>
-                        <li>
-                          <b className="text-foreground">25 Medalhas Especiais Preservadas:</b> Apenas medalhas Beta Tester, Robôs Raros (Ametista, Rubi, Safira, etc.), Streaks de Login e pioneiros de nível são mantidas permanentemente.
-                        </li>
-                        <li>
-                          <b className="text-foreground">Preservação Histórica:</b> A pontuação histórica no ranking (<code className="font-mono text-[11px]">careerPoints</code>) e as moedas já obtidas nunca são perdidas!
-                        </li>
-                      </ul>
-                    ) : (
-                      <ul className="list-disc list-inside space-y-1 text-muted-foreground leading-relaxed">
-                        <li>
-                          <b className="text-foreground">Temporadas Oficiais Regulares (2 Meses / 60 Dias):</b> As medalhas conquistadas NÃO são mais removidas; passam a ser acumuladas definitivamente no perfil.
-                        </li>
-                        <li>
-                          <b className="text-foreground">Reset de Nível & XP:</b> A cada 2 meses, os níveis reiniciam em 1 para estimular novo avanço educacional.
-                        </li>
-                        <li>
-                          <b className="text-foreground">Conversão em Moedas:</b> O saldo de pontos é convertido em moedas de cosméticos para gastar na loja do jogo.
-                        </li>
-                      </ul>
-                    )}
+                    <ul className="list-disc list-inside space-y-1 text-muted-foreground leading-relaxed">
+                      <li>
+                        <b className="text-foreground">Ciclo Anual (31/12 às 23:59:59 Coari/AM):</b> No encerramento de cada temporada, XP, Nível (volta ao 1) e saldo de pontos (<code className="font-mono text-[11px]">pointsBalance</code>) são zerados, sem conversão em moedas.
+                      </li>
+                      <li>
+                        <b className="text-foreground">Estatísticas, Contadores e Pioneiros Preservados:</b> As estatísticas por jogo, contadores gerais (partidas, vitórias, jogos distintos), <code className="font-mono text-[11px]">careerPoints</code>, moedas e os <b>Pioneiros de Medalha</b> permanecem intactos permanentemente.
+                      </li>
+                      <li>
+                        <b className="text-foreground">Revogação de Medalhas Comuns:</b> As medalhas comuns automáticas (níveis, jogos, atividades e rotina) são removidas para nova conquista no ano seguinte, preservando as <b>25 medalhas especiais fixas</b> e <b>todas as medalhas customizadas/de evento criadas pelo ADM</b>.
+                      </li>
+                    </ul>
                   </div>
 
                   {/* Configuração de Duração e Datas */}
                   <div className="space-y-3 pt-1">
                     <Label className="text-xs font-bold text-foreground">
-                      Duração Padrão da Temporada de Atividades
+                      Ciclo da Temporada de Atividades
                     </Label>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {[30, 60, 90].map((days) => {
+                      <button
+                        type="button"
+                        onClick={handleSelectActivityAnnualPreset}
+                        className={`flex flex-col items-center justify-center p-3 rounded-2xl border transition-all cursor-pointer ${
+                          activityDurationDays === 365 || activityDurationDays === 366
+                            ? "border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 ring-2 ring-indigo-500/30 shadow-xs"
+                            : "border-border/70 bg-secondary/30 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
+                        }`}
+                      >
+                        <span className="font-display text-base font-black">⭐ Anual</span>
+                        <span className="text-[10px] font-semibold mt-0.5">Até 31/12 (Padrão)</span>
+                      </button>
+
+                      {[30, 90].map((days) => {
                         const isSelected = activityDurationDays === days;
                         return (
                           <button
@@ -4136,10 +4136,10 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                             }`}
                           >
                             <span className="font-display text-base font-black">
-                              {days === 30 ? "🗓️ 30 Dias" : days === 60 ? "⭐ 60 Dias" : "📅 90 Dias"}
+                              {days === 30 ? "🗓️ 30 Dias" : "📅 90 Dias"}
                             </span>
                             <span className="text-[10px] font-semibold mt-0.5">
-                              {days === 30 ? "Mensal" : days === 60 ? "Bimestral (Padrão)" : "Trimestral"}
+                              {days === 30 ? "Mensal" : "Trimestral"}
                             </span>
                           </button>
                         );
@@ -4149,7 +4149,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                         type="button"
                         onClick={() => setActivityDurationDays(-1)}
                         className={`flex flex-col items-center justify-center p-3 rounded-2xl border transition-all cursor-pointer ${
-                          ![30, 60, 90].includes(activityDurationDays)
+                          ![30, 90, 365, 366].includes(activityDurationDays)
                             ? "border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 ring-2 ring-indigo-500/30 shadow-xs"
                             : "border-border/70 bg-secondary/30 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
                         }`}
@@ -4244,8 +4244,8 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                     </div>
                     <p className="text-xs text-muted-foreground">
                       {draft.isBetaActive !== false
-                        ? "Atenção: Ao executar o encerramento do Beta, 120 medalhas de atividades serão revogadas, níveis voltam para 1, pioneiros são reiniciados e todo saldo de pontos é convertido em moedas. As 25 medalhas especiais acordadas são preservadas."
-                        : "Ao iniciar nova temporada bimestral, os níveis voltam para 1 e os pontos são convertidos em moedas. Todas as medalhas conquistadas são mantidas."}
+                        ? "Atenção: Ao encerrar a Fase Beta, as medalhas comuns serão revogadas (preservando as 25 especiais + customizadas/de evento), XP/nível/saldo de pontos serão zerados (sem conversão em moedas), e estatísticas por jogo, contadores gerais e Pioneiros de Medalha serão mantidos."
+                        : "Ao iniciar a nova temporada anual (até 31/12), XP, nível e saldo de pontos são zerados (sem conversão em moedas), medalhas comuns são revogadas (preservando as 25 especiais + customizadas/de evento), e estatísticas por jogo, contadores gerais e Pioneiros de Medalha são mantidos."}
                     </p>
 
                     {draft.isBetaActive !== false ? (
@@ -4264,7 +4264,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                             <AlertTriangle className="h-4 w-4" /> Confirmação de Encerramento Definitivo do Beta:
                           </div>
                           <p className="text-[11px] text-muted-foreground">
-                            Você tem certeza que deseja finalizar a Fase Beta agora? Essa ação revogará 120 medalhas de atividades, manterá 25 especiais, converterá os pontos em moedas e iniciará a Temporada 2 oficial.
+                            Você tem certeza que deseja finalizar a Fase Beta agora? Medalhas comuns serão revogadas (mantendo 25 especiais + customizadas/de evento), XP/nível/saldo de pontos serão zerados (sem conversão em moedas), e estatísticas por jogo, contadores gerais e Pioneiros de Medalha permanecerão preservados.
                           </p>
                           <div className="flex gap-2">
                             <Button
@@ -4294,15 +4294,15 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                           onClick={() => setConfirmActivityResetNow(true)}
                           className="w-full rounded-xl font-bold cursor-pointer"
                         >
-                          Iniciar Nova Temporada de Atividades (Reset Bimestral)
+                          Iniciar Nova Temporada de Atividades (Reset Anual)
                         </Button>
                       ) : (
                         <div className="rounded-xl border border-destructive/40 bg-background p-3.5 space-y-2.5">
                           <div className="text-xs font-bold text-destructive flex items-center gap-1.5">
-                            <AlertTriangle className="h-4 w-4" /> Confirmar Novo Ciclo Bimestral:
+                            <AlertTriangle className="h-4 w-4" /> Confirmar Novo Ciclo Anual (31/12):
                           </div>
                           <p className="text-[11px] text-muted-foreground">
-                            Os níveis serão reiniciados para 1 e os pontos convertidos em moedas. As medalhas dos alunos serão preservadas.
+                            XP, nível e saldo de pontos serão zerados (sem conversão em moedas) e medalhas comuns serão revogadas (mantendo 25 especiais + customizadas/de evento). Estatísticas por jogo, contadores gerais e Pioneiros de Medalha serão preservados.
                           </p>
                           <div className="flex gap-2">
                             <Button
@@ -4311,7 +4311,7 @@ export function AdminPanelDialog({ open, onOpenChange, onConfigSaved, fullPageMo
                               onClick={executeRegularActivityResetAction}
                               className="flex-1 rounded-xl font-bold cursor-pointer"
                             >
-                              Confirmar Novo Ciclo
+                              Confirmar Novo Ciclo Anual
                             </Button>
                             <Button
                               type="button"

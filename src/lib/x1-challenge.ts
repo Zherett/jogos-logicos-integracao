@@ -1653,6 +1653,13 @@ export function mergeX1RoomStates(local: X1Room | undefined, remote: X1Room, now
     merged.forfeitByPlayerId = remote.forfeitByPlayerId ?? local.forfeitByPlayerId ?? null;
 
     if (local.status === "waiting" && merged.status === "countdown") {
+      // Preserva questionList / minadoState locais caso o snapshot remoto veio leve do LobbySnapshot
+      if (!merged.questionList && local.questionList) {
+        merged.questionList = structuredClone(local.questionList);
+      }
+      if (!merged.minadoState && local.minadoState) {
+        merged.minadoState = structuredClone(local.minadoState);
+      }
       if (merged.countdownEndsAtServerMs) {
         const localFromServer = serverMsToLocalMs(merged.countdownEndsAtServerMs);
         const rem = localFromServer - now;
@@ -2567,12 +2574,19 @@ async function runSyncX1WithPlayFabCloud(
     const latestStore = loadStore();
     const latestMeta = loadX1HistoryMeta();
     const latestHistory = loadX1MatchHistory().slice(0, 40);
+    // Remove questionList e minadoState.board das salas no LobbySnapshot para evitar estouro do limite de 100 KB no PlayFab
+    const lightRooms: Record<string, X1Room> = {};
+    for (const [rCode, rVal] of Object.entries(latestStore.rooms ?? {})) {
+      if (!rVal) continue;
+      const { questionList: _qList, minadoState: _mState, ...restRoom } = rVal;
+      lightRooms[rCode] = restRoom as X1Room;
+    }
     await callPlayFabSharedGroup("UpdateSharedGroupData", {
       SharedGroupId: LOBBY_SHARED_GROUP_ID,
       Data: {
         LobbySnapshot: JSON.stringify({
           players: latestStore.players,
-          rooms: latestStore.rooms,
+          rooms: lightRooms,
           deletedRooms: latestStore.deletedRooms,
           invites: latestStore.invites,
           matchHistory: latestHistory,
@@ -3676,6 +3690,8 @@ export function openX1MinadoCard(
     }
   } else {
     // Pergunta (V/F, mistério ou forma): abre exclusivamente para o jogador ativo por 20s
+    // Incrementa turnSeq ao abrir a carta para impedir que timeout concorrente do oponente apague a jogada em andamento.
+    minado.turnSeq = (minado.turnSeq ?? 0) + 1;
     const displayQ = card.expr ? `${card.prompt} (${card.expr})` : card.prompt;
     minado.activeQuestion = {
       cardId: card.id,

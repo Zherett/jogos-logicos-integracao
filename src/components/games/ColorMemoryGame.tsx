@@ -88,9 +88,37 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
   const seqRef = useRef<Color[]>([]);
   const inputLockRef = useRef(false);
   const userIdxRef = useRef(0);
+  const activeTokenRef = useRef(0);
+  const subRef = useRef<SubPhase>("showing");
+  subRef.current = sub;
+  const runningRef = useRef(false);
+  runningRef.current = running;
   const levelRef = useRef(1);
   levelRef.current = level;
   const { schedule: scheduleTimeout, clearAll: clearTimeouts } = useSafeTimeouts();
+
+  // Reexibe a sequência caso a aba tenha ficado oculta durante a animação (evita pulo por throttling de timer)
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let hiddenDuringPlayback = false;
+    const onVis = () => {
+      if (document.visibilityState === "hidden") {
+        if (runningRef.current && (subRef.current === "showing" || subRef.current === "reveal")) {
+          hiddenDuringPlayback = true;
+          clearTimeouts();
+          setActive(null);
+        }
+      } else if (document.visibilityState === "visible" && hiddenDuringPlayback) {
+        hiddenDuringPlayback = false;
+        if (runningRef.current && seqRef.current.length > 0) {
+          playSequence(seqRef.current, levelRef.current);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   /** How many rounds were already played with the current sequence length. */
   const roundAtLenRef = useRef(0);
 
@@ -195,9 +223,12 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
     if (!running || sub !== "input" || inputLockRef.current) return;
     const curIdx = userIdxRef.current;
     const target = seqRef.current[curIdx];
+    const token = ++activeTokenRef.current;
     setActive(c);
     playTone(COLOR_STYLES[c].freq, 0.25);
-    scheduleTimeout(() => setActive(null), 200);
+    scheduleTimeout(() => {
+      if (activeTokenRef.current === token) setActive(null);
+    }, 200);
 
     if (c !== target) {
       // Wrong: repeat the SAME sequence and wait for the answer again
@@ -223,7 +254,7 @@ export function ColorMemoryGame({ onExit, onStatsChange, isRanked }: Props) {
       userIdxRef.current = 0;
       setSub("correct");
       setCorrect((n) => n + 1);
-      if (bonusOn) clock.addBonus();
+      if (bonusOn && !isRanked) clock.addBonus();
       // Each length is played twice before growing
       const currentLen = seqRef.current.length;
       const { nextLen: newLen, nextRoundAtLen } = advanceColorMemoryRound(

@@ -222,19 +222,16 @@ export function RpgGame({ onExit, onStatsChange, isRanked = false }: Props) {
     if (phase !== "playing") return;
 
     let lastTime = performance.now();
+    let lastWall = Date.now();
     let frameId = 0;
 
-    const loop = (now: number) => {
-      if (unlockedMedalRef.current || isTransitioningRef.current) {
-        lastTime = now;
-        frameId = requestAnimationFrame(loop);
-        return;
+    const advanceTick = (dt: number) => {
+      if (dt <= 0) return;
+      // Decrementa stun usando o mesmo dt da batalha (impede expirar stun trocando de aba)
+      if (stunnedUntilRef.current > 0) {
+        stunnedUntilRef.current = Math.max(0, stunnedUntilRef.current - dt * 1000);
       }
-
-      const dt = Math.min(0.1, (now - lastTime) / 1000);
-      lastTime = now;
-
-      const currentlyStunned = now < stunnedUntilRef.current;
+      const currentlyStunned = stunnedUntilRef.current > 0;
       setIsStunned((prev) => (prev !== currentlyStunned ? currentlyStunned : prev));
 
       const currentBoss = bossRef.current;
@@ -247,13 +244,14 @@ export function RpgGame({ onExit, onStatsChange, isRanked = false }: Props) {
         schedule(() => setPlayerHitFlash(false), 550);
 
         const nextLives = livesRef.current - 1;
+        livesRef.current = nextLives;
         setPlayerLives(nextLives);
         setStreak(0);
 
         if (nextLives <= 0) {
           applyVisualShare(0);
           finishMatch("gameover", scoreRef.current, stageRef.current);
-          return;
+          return false;
         }
 
         setClashBanner("⚠️ SOBRECARGA INIMIGA! Você perdeu 1 escudo!");
@@ -262,12 +260,54 @@ export function RpgGame({ onExit, onStatsChange, isRanked = false }: Props) {
       } else {
         applyVisualShare(tickRes.blueShare);
       }
+      return true;
+    };
+
+    const onVis = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        const wallDt = Math.max(0, (Date.now() - lastWall) / 1000);
+        lastWall = Date.now();
+        lastTime = performance.now();
+        if (!unlockedMedalRef.current && !isTransitioningRef.current && wallDt > 0.2) {
+          // Aplica o tempo ausente em fatias de 0.1s (impede congelar raio inimigo trocando de aba)
+          const cappedAbsence = Math.min(wallDt, 20);
+          let rem = cappedAbsence;
+          while (rem > 0) {
+            const slice = Math.min(0.1, rem);
+            rem -= slice;
+            if (!advanceTick(slice)) return;
+          }
+        }
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVis);
+    }
+
+    const loop = (now: number) => {
+      if (unlockedMedalRef.current || isTransitioningRef.current) {
+        lastTime = now;
+        lastWall = Date.now();
+        frameId = requestAnimationFrame(loop);
+        return;
+      }
+
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+      lastWall = Date.now();
+
+      if (!advanceTick(dt)) return;
 
       frameId = requestAnimationFrame(loop);
     };
 
     frameId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(frameId);
+    return () => {
+      cancelAnimationFrame(frameId);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVis);
+      }
+    };
   }, [phase, finishMatch, applyVisualShare, schedule]);
 
   const answerLockRef = useRef(false);
@@ -287,7 +327,7 @@ export function RpgGame({ onExit, onStatsChange, isRanked = false }: Props) {
       ) {
         return;
       }
-      if (performance.now() < stunnedUntilRef.current) return;
+      if (stunnedUntilRef.current > 0) return;
       answerLockRef.current = true;
 
       const currentBoss = bossRef.current;
@@ -311,14 +351,14 @@ export function RpgGame({ onExit, onStatsChange, isRanked = false }: Props) {
         setPlayerHitFlash(true);
         schedule(() => setPlayerHitFlash(false), 450);
 
-        // Stun for 0.9s to prevent button mashing
-        const until = performance.now() + 900;
-        stunnedUntilRef.current = until;
-        setStunnedUntil(until);
+        // Stun for 0.9s (contado pelo dt do jogo para não expirar durante troca de aba)
+        stunnedUntilRef.current = 900;
+        setStunnedUntil(900);
         setIsStunned(true);
 
         if (outcome.redOvertookAll) {
-          const nextLives = playerLives - 1;
+          const nextLives = livesRef.current - 1;
+          livesRef.current = nextLives;
           setPlayerLives(nextLives);
           if (nextLives <= 0) {
             applyVisualShare(0);
@@ -820,7 +860,7 @@ export function RpgGame({ onExit, onStatsChange, isRanked = false }: Props) {
                 className="w-full h-12 text-base font-bold bg-gradient-to-r from-purple-500 via-indigo-500 to-purple-600 hover:from-purple-600 hover:to-indigo-600 text-white shadow-lg shadow-purple-500/25"
                 onClick={() => setUnlockedSpecialMedal(null)}
               >
-                Continuar Batalha ⚔️
+                {phase === "victory" ? "Ver Resultado Final 🏆" : "Continuar Batalha ⚔️"}
               </Button>
             </div>
           </div>

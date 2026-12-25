@@ -75,11 +75,20 @@ export function makePositionQ(): PositionQ {
   return { kind: "position", target: randomCoord() };
 }
 
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 export function makeColorQ(board: Board): ColorQ {
   const target = randomCoord();
   const color = board[target.row][target.col];
-  // options = all 5 colors, shuffled
-  const options = [...COLORS].sort(() => Math.random() - 0.5);
+  // options = all 5 colors, shuffled com Fisher-Yates
+  const options = shuffleArray([...COLORS]);
   return { kind: "color", target, color, options };
 }
 
@@ -133,7 +142,7 @@ export function makeRobotQ(): RobotQ {
     }
     if (wrongs.length < 3) continue;
 
-    const all = [answer, ...wrongs].sort(() => Math.random() - 0.5);
+    const all = shuffleArray([answer, ...wrongs]);
     const correctIndex = all.findIndex((c) => c.col === answer.col && c.row === answer.row);
 
     return {
@@ -145,15 +154,29 @@ export function makeRobotQ(): RobotQ {
       correctIndex,
     };
   }
-  // Fallback: no movement
+  // Fallback seguro sem coordenadas duplicadas
   const start = randomCoord();
+  const fallbackWrongs: Coord[] = [];
+  const used = new Set<string>([coordLabel(start)]);
+  while (fallbackWrongs.length < 3) {
+    const c = randomCoord();
+    const lbl = coordLabel(c);
+    if (!used.has(lbl)) {
+      used.add(lbl);
+      fallbackWrongs.push(c);
+    }
+  }
+  const fallbackOptions = shuffleArray([start, ...fallbackWrongs]);
+  const fallbackCorrectIdx = fallbackOptions.findIndex(
+    (c) => c.col === start.col && c.row === start.row,
+  );
   return {
     kind: "robot",
     start,
     moves: { dx: 0, dy: 0, text: "O robô não se move." },
     answer: start,
-    options: [start, ...Array.from({ length: 3 }, () => randomCoord())],
-    correctIndex: 0,
+    options: fallbackOptions,
+    correctIndex: Math.max(0, fallbackCorrectIdx),
   };
 }
 

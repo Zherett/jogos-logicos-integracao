@@ -442,8 +442,23 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
       }
     };
 
-    // 1. Sincronização periódica da nuvem a cada 60 segundos (foco e BroadcastChannel já atualizam na hora)
-    const pollTimer = setInterval(() => void syncInboxCloud(true), 60000);
+    const pollTimer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const counts = updateCounts();
+      if (counts.unreadCount > previousUnread) {
+        playNotificationChime();
+      }
+      previousUnread = counts.unreadCount;
+    }, 60000);
+
+    const handleAdminCfgUpdated = () => {
+      const counts = updateCounts();
+      if (counts.unreadCount > previousUnread) {
+        playNotificationChime();
+      }
+      previousUnread = counts.unreadCount;
+    };
+    window.addEventListener("desafios:admin-config-updated", handleAdminCfgUpdated);
 
     // 2. Sincronização ao focar na janela/aba (com cooldown de 25s)
     const handleFocus = () => {
@@ -482,6 +497,7 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
       clearInterval(pollTimer);
       unsubscribeSync();
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("desafios:admin-config-updated", handleAdminCfgUpdated);
       window.removeEventListener("desafios:inbox-message-received", handleNewMessageOnline);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -702,6 +718,8 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
                   {profile && (
                     <PresenceDot
                       playerId={profile.id}
+                      status="online"
+                      tooltipText="Você está online agora"
                       size="sm"
                       className="absolute -bottom-0.5 -right-0.5 z-20"
                     />
@@ -713,6 +731,8 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
                   {profile && (
                     <PresenceDot
                       playerId={profile.id}
+                      status="online"
+                      tooltipText="Você está online agora"
                       size="sm"
                       className="absolute -bottom-0.5 -right-0.5 z-10"
                     />
@@ -778,10 +798,10 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
         </Suspense>
       )}
 
-      {/* Modal de Perfil do Jogador — Espaçoso, Estável e com Altura Fixa */}
+      {/* Modal de Perfil do Jogador — Espaçoso, Estável e com Altura Responsiva dvh */}
       <Dialog open={profileOpen} onOpenChange={setProfileOpen}>
-        <DialogContent className="w-[95vw] md:w-[90vw] max-w-4xl h-[88vh] max-h-[88vh] flex flex-col p-0 overflow-hidden rounded-3xl border bg-background shadow-2xl">
-          <DialogHeader className="px-6 pt-5 pb-3 border-b shrink-0 flex flex-row items-center justify-between">
+        <DialogContent className="w-[95vw] md:w-[90vw] max-w-4xl h-[88dvh] max-h-[88dvh] flex flex-col p-0 overflow-hidden rounded-3xl border bg-background shadow-2xl">
+          <DialogHeader className="px-3 sm:px-6 pt-4 sm:pt-5 pb-3 border-b shrink-0 flex flex-row items-center justify-between">
             <DialogTitle className="font-display text-2xl font-extrabold text-foreground">
               Meu Perfil
             </DialogTitle>
@@ -1431,19 +1451,20 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
 
                 <div className="border-t pt-3 space-y-2">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {ALL_GAME_IDS.map((gId) => {
+                    {(() => {
+                      const cachedEvents = [...loadSpecialEvents(), ...loadRecurringEvents()];
+                      return ALL_GAME_IDS.map((gId) => {
                       const gName = GAME_NAMES[gId];
                       const statRow = statsByGameMap.get(gId);
                       const plays = statRow ? statRow.plays : 0;
                       const bestScore = statRow ? statRow.best_score : 0;
                       const bestLevel = statRow ? statRow.best_level : 1;
                       const isEnabled = auth.adminConfig.enabledGames[gId] !== false;
-                      const events = [...loadSpecialEvents(), ...loadRecurringEvents()];
                       const gameMedalProg = getGameMedalsProgress(
                         gId,
                         profile.unlockedMedals ?? [],
                         auth.adminConfig.customMedals,
-                        events,
+                        cachedEvents,
                       );
 
                       return (
@@ -1497,7 +1518,8 @@ export function PlayerMenu({ onConfigChanged, leftSlot }: Props) {
                           </div>
                         </div>
                       );
-                    })}
+                    });
+                    })()}
                   </div>
                 </div>
               </div>

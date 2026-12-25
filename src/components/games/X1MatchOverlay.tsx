@@ -204,34 +204,44 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
     }
   };
 
+  const onExitX1Ref = useRef(onExitX1);
+  onExitX1Ref.current = onExitX1;
+  const opponentNickRef = useRef(opponent?.nick);
+  opponentNickRef.current = opponent?.nick;
+
+  const isEarlyZeroEffortAbort = (r: X1Room) => {
+    const hostActs = r.host.correct + r.host.wrong;
+    const guestActs = (r.guest?.correct ?? 0) + (r.guest?.wrong ?? 0);
+    const totalAnswers = hostActs + guestActs;
+    const hasMinadoAction =
+      r.gameId === "minado" &&
+      (Boolean(r.minadoState?.activeQuestion) ||
+        Object.keys(r.minadoState?.revealed ?? {}).length > 0);
+    const elapsedMs = r.startedAtServerMs
+      ? Math.max(0, getX1ServerNow() - r.startedAtServerMs)
+      : r.startedAt
+        ? Math.max(0, Date.now() - r.startedAt)
+        : 0;
+    // Anti-win-trading: aborto precoce sem participação bilateral real (< 3 respostas totais E < 30s) anula sem vitória
+    return (
+      r.status === "countdown" ||
+      (r.status === "playing" && totalAnswers < 3 && !hasMinadoAction && elapsedMs < 30_000)
+    );
+  };
+
   const handleConfirmForfeit = () => {
     if (!isParticipant) {
       setConfirmForfeitOpen(false);
-      onExitX1(true);
+      onExitX1Ref.current(true);
       return;
     }
-    const totalAnswers =
-      (room.host.correct + room.host.wrong) +
-      ((room.guest?.correct ?? 0) + (room.guest?.wrong ?? 0));
-    const hasMinadoAction =
-      room.gameId === "minado" &&
-      (Boolean(room.minadoState?.activeQuestion) ||
-        Object.keys(room.minadoState?.revealed ?? {}).length > 0);
-    const elapsedMs = room.startedAtServerMs
-      ? Math.max(0, getX1ServerNow() - room.startedAtServerMs)
-      : room.startedAt
-        ? Math.max(0, Date.now() - room.startedAt)
-        : 0;
-    const isEarlyZeroEffortAbort =
-      room.status === "countdown" ||
-      (room.status === "playing" && totalAnswers === 0 && !hasMinadoAction && elapsedMs < 15_000);
 
     setConfirmForfeitOpen(false);
-    if (isEarlyZeroEffortAbort) {
-      // Abandono antes de iniciar ou nos primeiros 15s sem jogadas: anula sala sem conceder vitória/W.O.
+    if (isEarlyZeroEffortAbort(room)) {
+      // Abandono antes de iniciar ou nos primeiros 30s sem participação real: anula sala sem conceder vitória/W.O.
       rewardSavedRef.current = true;
       closeX1Room(room.code);
-      onExitX1();
+      onExitX1Ref.current();
       return;
     }
 
@@ -258,11 +268,11 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
         opponentSchool: opponent?.school ?? "",
       });
     }
-    onExitX1();
+    onExitX1Ref.current();
   };
 
   // Real-time updates subscription (BroadcastChannel, localStorage, PlayFab SharedGroup)
-  // Polling ultra-ágil (600ms) durante o handshake/countdown e 1.2s durante partida ativa; encerrado em "finished"
+  // Polling equilibrado (900ms countdown / 1800ms partida) para reduzir HTTP 429 em turmas escolares
   useEffect(() => {
     if (room.status === "finished") return;
 
@@ -271,15 +281,19 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
       if (latest) {
         setRoom({ ...latest });
       } else {
-        // Sala anulada/cancelada (ex.: aborto precoce do oponente nos primeiros 15s) -> libera participante com aviso claro
+        // Sala anulada/cancelada (ex.: aborto precoce do oponente) -> libera participante com aviso claro
         rewardSavedRef.current = true;
-        onExitX1(true, `${opponent?.nick ?? "O oponente"} cancelou a partida antes do início.`);
+        onExitX1Ref.current(
+          true,
+          `${opponentNickRef.current ?? "O oponente"} cancelou a partida antes do início.`,
+        );
       }
     };
     const unsub = subscribeX1Updates(refresh);
     void syncX1WithPlayFabCloud(initialRoom.code).then(refresh);
-    const pollMs = room.status === "countdown" ? 600 : 1200;
+    const pollMs = room.status === "countdown" ? 900 : 1800;
     const cloudInterval = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void syncX1WithPlayFabCloud(initialRoom.code).then(refresh);
     }, pollMs);
 
@@ -303,7 +317,7 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [initialRoom.code, room.status, opponent?.nick, onExitX1]);
+  }, [initialRoom.code, room.status]);
 
   // Handshake de prontidão + contagem regressiva simultânea (10s) baseada no relógio UTC do servidor PlayFab
   useEffect(() => {
@@ -577,14 +591,37 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
     const wonX1 = room.winnerId === myId;
     const isDraw = room.winnerId === "draw";
     const hadRealParticipation = me.correct > 0 || me.score > 0;
-    const finalScore = Math.max(me.score, wonX1 && hadRealParticipation ? me.score + 40 : me.score);
+    // Anti-win-trading: limita vitórias pontuáveis contra o mesmo oponente a 2 por dia
+    let cappedByOpponentRepeat = false;
+    if (wonX1 && opponent?.playerId && typeof window !== "undefined") {
+      try {
+        const dayKey = new Date(getX1ServerNow() - 4 * 3600_000).toISOString().slice(0, 10);
+        const capKey = `desafios-x1-opp-cap-v1:${myId}:${dayKey}`;
+        const rawMap = window.localStorage.getItem(capKey);
+        const counts = rawMap ? (JSON.parse(rawMap) as Record<string, number>) : {};
+        const prevCount = Number(counts[opponent.playerId] ?? 0);
+        if (prevCount >= 2) {
+          cappedByOpponentRepeat = true;
+        } else {
+          counts[opponent.playerId] = prevCount + 1;
+          window.localStorage.setItem(capKey, JSON.stringify(counts));
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const effectiveWonForRewards = wonX1 && !cappedByOpponentRepeat;
+    const finalScore = Math.max(
+      me.score,
+      effectiveWonForRewards && hadRealParticipation ? me.score + 40 : me.score,
+    );
 
     saveLastMatch(room.gameId, {
       score: finalScore,
       level: 1,
       correct: me.correct,
       wrong: me.wrong,
-      won: wonX1,
+      won: effectiveWonForRewards,
       mode: "x1_online",
     });
 
@@ -592,8 +629,8 @@ export function X1MatchOverlay({ initialRoom, onExitX1 }: Props) {
       void auth.recordMatch({
         gameId: room.gameId,
         mode: "x1_online",
-        won: wonX1,
-        isDraw,
+        won: effectiveWonForRewards,
+        isDraw: isDraw || (wonX1 && cappedByOpponentRepeat),
         score: finalScore,
         level: 1,
         correct: me.correct,

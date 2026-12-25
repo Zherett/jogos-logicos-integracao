@@ -175,7 +175,7 @@ export function X1ArenaDialog({
 
     sendLobbyHeartbeat();
     const unsub = subscribeX1Updates(() => setTick((t) => t + 1));
-    const lobbyPollMs = waitingRoomCode ? 8000 : 2500;
+    const lobbyPollMs = waitingRoomCode ? 12000 : 8000;
     const lobbyTimer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       sendLobbyHeartbeat();
@@ -184,7 +184,7 @@ export function X1ArenaDialog({
       ? window.setInterval(() => {
           if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
           pollWaitingRoomOnly();
-        }, 700)
+        }, 1600)
       : null;
     // Tick visual leve de 1s (sem tráfego de rede) para contadores regressivos de 2 min nas salas abertas
     const uiTickTimer = window.setInterval(() => {

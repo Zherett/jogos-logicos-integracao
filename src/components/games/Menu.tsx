@@ -31,20 +31,27 @@ import {
 } from "@/lib/custom-events";
 import type { PlayerProfile } from "@/lib/playfab";
 import { stageForProfile } from "@/lib/player-profile";
-import { LegalModal, DPO_CONTACT_EMAIL, type LegalTab } from "./LegalModal";
+import { DPO_CONTACT_EMAIL, type LegalTab } from "./LegalModal";
 import {
   getGameStageRecord,
   loadGameRecords,
   type AllGameRecords,
 } from "@/lib/game-records";
 import type { PlatformNoticeSlide } from "@/lib/game-codes";
-import { NoticeBoard } from "./NoticeBoard";
-import { DynamicNewspaper } from "./DynamicNewspaper";
 
 import {
   resolveEffectivePersonalGameStats,
   type CloudGameStatLike,
 } from "@/lib/progression-celebrations";
+const LegalModal = lazy(() =>
+  import("./LegalModal").then((m) => ({ default: m.LegalModal })),
+);
+const NoticeBoard = lazy(() =>
+  import("./NoticeBoard").then((m) => ({ default: m.NoticeBoard })),
+);
+const DynamicNewspaper = lazy(() =>
+  import("./DynamicNewspaper").then((m) => ({ default: m.DynamicNewspaper })),
+);
 const GameDetailDialog = lazy(() =>
   import("./GameDetailDialog").then((m) => ({ default: m.GameDetailDialog })),
 );
@@ -466,7 +473,7 @@ export function Menu({
 
       {/* 2. Linha 1 (2 Colunas lado a lado no celular e desktop): Torneio Ranqueado à Esquerda + Arena X1 à Direita */}
       {(tournamentEnabled || effectiveX1Enabled) && (
-      <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
         {tournamentEnabled && (
           <button
             type="button"
@@ -574,35 +581,39 @@ export function Menu({
 
       {/* 3. Linha 2 (Bloco único largo): Quadro de Novidades / Avisos */}
       <div className="w-full">
-        <NoticeBoard
-          compact
-          slides={noticeSlides}
-          enabledDefaultNotices={enabledDefaultNotices}
-          hideAllDefaultNotices={hideAllDefaultNotices}
-          pauseNoticeBoard={pauseNoticeBoard}
-          weeklyGameName={weeklyGameName}
-          enabledGames={enabledGames}
-          adminOnlyGames={adminOnlyGames}
-          isAdmin={isAdmin}
-          x1HoursLabel={x1HoursLabel}
-          x1Enabled={effectiveX1Enabled}
-          tournamentEnabled={tournamentEnabled}
-          onSelectGame={(gameId) => {
-            const g = GAME_REGISTRY.find((item) => item.id === gameId);
-            if (g) {
-              setSelectedGameForDetail(g);
-            } else {
-              onSelect(gameId);
-            }
-          }}
-          onOpenWeeklyTournament={handleTournamentClick}
-          onOpenX1Arena={handleX1Click}
-        />
+        <Suspense fallback={<div className="h-32 rounded-3xl border bg-card/50 animate-pulse" />}>
+          <NoticeBoard
+            compact
+            slides={noticeSlides}
+            enabledDefaultNotices={enabledDefaultNotices}
+            hideAllDefaultNotices={hideAllDefaultNotices}
+            pauseNoticeBoard={pauseNoticeBoard}
+            weeklyGameName={weeklyGameName}
+            enabledGames={enabledGames}
+            adminOnlyGames={adminOnlyGames}
+            isAdmin={isAdmin}
+            x1HoursLabel={x1HoursLabel}
+            x1Enabled={effectiveX1Enabled}
+            tournamentEnabled={tournamentEnabled}
+            onSelectGame={(gameId) => {
+              const g = GAME_REGISTRY.find((item) => item.id === gameId);
+              if (g) {
+                setSelectedGameForDetail(g);
+              } else {
+                onSelect(gameId);
+              }
+            }}
+            onOpenWeeklyTournament={handleTournamentClick}
+            onOpenX1Arena={handleX1Click}
+          />
+        </Suspense>
       </div>
 
       {/* 4. Linha 3 (Bloco único largo): Jornal Dinâmico */}
       <div className="w-full">
-        <DynamicNewspaper />
+        <Suspense fallback={<div className="h-28 rounded-3xl border bg-card/50 animate-pulse" />}>
+          <DynamicNewspaper />
+        </Suspense>
       </div>
         </div>
       )}
@@ -753,7 +764,11 @@ export function Menu({
         </div>
       </footer>
 
-      <LegalModal open={legalOpen} onOpenChange={setLegalOpen} defaultTab={legalTab} />
+      {legalOpen && (
+        <Suspense fallback={null}>
+          <LegalModal open={legalOpen} onOpenChange={setLegalOpen} defaultTab={legalTab} />
+        </Suspense>
+      )}
 
       {/* 6. Modal de Detalhes do Jogo (Instruções, Recorde Pessoal, Recorde da Etapa, Modalidades e Botão Jogar) */}
       {selectedGameForDetail && (

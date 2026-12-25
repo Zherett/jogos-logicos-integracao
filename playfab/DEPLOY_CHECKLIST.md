@@ -4,12 +4,17 @@ Este roteiro consolida todas as configurações de backend no **Microsoft Azure 
 
 ---
 
-## Passo 1 — Publicar a Revisão `3.0.0` do CloudScript
+## Passo 1 — Publicar a Revisão `3.1.0` do CloudScript
 
 1. Acesse o título no [PlayFab Game Manager](https://developer.playfab.com).
 2. Vá em **Automation → CloudScript → Revisions (Legacy)**.
 3. Copie integralmente o conteúdo de [`playfab/cloudscript.js`](./cloudscript.js) e cole no editor da revisão.
 4. Clique em **Save and deploy revision**.
+
+> **Novidades da Revisão `3.1.0` (Pós-Auditoria):**
+> - `RecordMatchResult` suporta `masmorra` e valida ganho incremental de XP/Medalhas (impede `XP_Total = 1.000.000` em 1 chamada).
+> - `RecordRankedMatch` valida esforço anti-AFK (`>= 5` acertos p/ 10 pts), teto de `60` partidas/dia, contagem real de `10` partidas perfeitas antes do bônus `+25` e multiplicador de evento contra `TitleData`.
+> - `ServerPurchaseCosmetic`/`ServerPurchaseCardPack` rejeitam itens fora do catálogo publicado no `TitleData`; `ServerOpenChest` aplica tetos anti-inflação; `ClaimPromoCode` omite PII (`claimedByFullName`/`claimedBySchool`); `AdminPurgeStudentAccount` respeita o orçamento de 25 Server API calls e limpa também chaves `notif_*`.
 
 ---
 
@@ -30,8 +35,9 @@ O CloudScript v3 valida administradores via `isAuthorizedAdmin(currentPlayerId)`
 ## Passo 3 — Validar Handlers e Bloquear Estatísticas via Cliente
 
 1. Após publicar o CloudScript, teste como ADM no Painel ADM (ou via chamada `ExecuteCloudScript`):
-   - `GetCloudScriptInfo` deve retornar `version: "3.0.0"`.
+   - `GetCloudScriptInfo` deve retornar `version: "3.1.0"`.
    - `VerifyAdminSession` logado como `adminjosiney` / `adminquemuel` deve retornar `isAdmin: true`.
+   - Teste uma partida normal, uma partida Ranqueada e uma conclusão/extração na **Masmorra** (que agora também passa por `RecordMatchResult`) para confirmar que os leaderboards atualizam normalmente.
    - O salvamento em abas do Painel ADM e a criação/listagem de códigos promocionais devem responder com `ok: true`.
 2. Em seguida, vá em **Settings → API Features** e **desmarque** *"Allow client to post player statistics"* para garantir que todo envio de `XP_Total`, `XP_Season_*`, `Best_*`, `School_*_XP` e `Ranked_Season_*` passe exclusivamente pela validação anti-cheat do CloudScript (`RecordMatchResult` e `RecordRankedMatch`).
 

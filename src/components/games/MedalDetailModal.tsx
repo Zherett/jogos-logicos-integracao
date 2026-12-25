@@ -14,6 +14,7 @@ import {
 } from "@/lib/medals-catalog";
 import { MEDAL_POINTS_REWARDS } from "@/lib/career-points";
 import { getCachedMedalPioneers, formatPioneerLabel, type MedalPioneer } from "@/lib/medal-pioneers";
+import { loadAdminConfig } from "@/lib/game-codes";
 import { loadRegistryReadOnly, type PlayerProfile } from "@/lib/playfab";
 
 interface Props {
@@ -51,10 +52,10 @@ export function MedalDetailModal({
       const players = Object.values(reg)
         .map((a) => a?.profile)
         .filter((p): p is PlayerProfile => Boolean(p));
-      const pioneers = getCachedMedalPioneers(players);
+      const pioneers = getCachedMedalPioneers(players, loadAdminConfig().persistedMedalPioneers);
       pioneer = pioneers[medal.id] ?? null;
     } catch {
-      const pioneers = getCachedMedalPioneers();
+      const pioneers = getCachedMedalPioneers(undefined, loadAdminConfig().persistedMedalPioneers);
       pioneer = pioneers[medal.id] ?? null;
     }
   }

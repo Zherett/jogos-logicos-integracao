@@ -212,7 +212,8 @@ export function evaluateClashAnswer(args: {
   const nextEnemyHp = Math.max(0, args.currentEnemyHp - damageToEnemy);
   const enemyDefeated = nextEnemyHp <= 0;
   const nextBlueShare = isSuperHit ? SUPER_RESET_BLUE_SHARE : Math.min(99, rawNextBlue);
-  const scoreDelta = 10 * mult;
+  // Super Golpe (3 de dano) concede pontuação proporcional (3x) para recompensar rapidez e eliminar stalling
+  const scoreDelta = (isSuperHit ? 30 : 10) * mult;
 
   return {
     isCorrect: true,
@@ -309,11 +310,10 @@ function generateLogicOrMathQuestion(stage: number, recent: string[]): ClashQues
 export function generateClashQuestion(
   stage: number,
   recent: string[] = [],
-  recentAnswers: boolean[] = [],
+  _recentAnswers: boolean[] = [],
 ): ClashQuestion {
-  const last = recentAnswers.slice(-6);
-  const trues = last.filter(Boolean).length;
-  const wantTrue = trues < last.length / 2;
+  // Sorteio independente 50/50 sem viés explorável baseado no histórico recente
+  const wantTrue = Math.random() < 0.5;
 
   for (let attempt = 0; attempt < 16; attempt++) {
     const roll = Math.random();
@@ -327,7 +327,7 @@ export function generateClashQuestion(
     }
 
     if (recent.includes(candidate.text)) continue;
-    if (last.length >= 3 && candidate.answer !== wantTrue && attempt < 10) continue;
+    if (candidate.answer !== wantTrue && attempt < 10) continue;
     return candidate;
   }
 

@@ -119,9 +119,10 @@ export function GameDetailDialog({
       const players = Object.values(reg)
         .map((a) => a?.profile)
         .filter((p): p is PlayerProfile => Boolean(p));
-      return getCachedMedalPioneers(players) ?? {};
+      const persisted = loadAdminConfig().persistedMedalPioneers;
+      return getCachedMedalPioneers(players, persisted) ?? {};
     } catch {
-      return getCachedMedalPioneers() ?? {};
+      return getCachedMedalPioneers(undefined, loadAdminConfig().persistedMedalPioneers) ?? {};
     }
   }, [medalsModalOpen, playerProfile?.id, unlockedMedals]);
 

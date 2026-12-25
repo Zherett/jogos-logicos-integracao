@@ -276,6 +276,13 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
   const questionsSinceSpecialAuraRef = useRef<number>(10);
   const spawnedAurasThisMatchRef = useRef<Set<AuraType>>(new Set());
 
+  // Refs de desempenho (60 FPS na GPU via translate3d sem setFallingItems a cada frame) e anti-brute-force
+  const trackAreaRef = useRef<HTMLDivElement>(null);
+  const itemNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const errorCooldownUntilRef = useRef<number>(0);
+  const [errorCooldown, setErrorCooldown] = useState(false);
+  const laserSeqRef = useRef<number>(0);
+
   // Rastreamento de tempo atual para animação suave dos anéis de recarga/ampulheta
   const [nowTimestamp, setNowTimestamp] = useState(Date.now());
 
@@ -364,12 +371,14 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
       console.error("[SpaceQuest] Falha ao notificar atualização de estatísticas:", err);
     }
 
-    // Conquista Platina: "Piloto Purista" (concluir com mais de 1 vida e sem ativar escudo ou ampulheta nenhuma vez)
+    // Conquista Platina: "Piloto Purista" (exige participação consistente: >=15 acertos e <=2 erros, sem escudo/ampulheta)
     if (
       gameOverReason !== "no_lives" &&
       livesRef.current > 1 &&
       hourglassActivationsCountRef.current === 0 &&
       shieldActivationsCountRef.current === 0 &&
+      correctCountRef.current >= 15 &&
+      wrongCountRef.current <= 2 &&
       finalScore > 0
     ) {
       try {
@@ -514,9 +523,11 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
       const spawnInterval = Math.max(2200, 4200 - currentLevel * 400);
 
       // Remove automaticamente itens em destruição que já passaram de 180ms (impede travamento de slots)
+      const prevLen = fallingItemsRef.current.length;
       let updated = fallingItemsRef.current.filter(
         (it) => !it.isDestroying || now - (it.destroyingStartedAt ?? now) <= 180,
       );
+      let listStructureChanged = updated.length !== prevLen;
 
       // Conta apenas questões ativas (não explodindo) para liberar o spawn imediatamente após acerto
       const activeNonDestroying = updated.filter((it) => !it.isDestroying);
@@ -527,6 +538,7 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
         (activeNonDestroying.length === 0 || now - lastSpawnTimeRef.current > spawnInterval)
       ) {
         lastSpawnTimeRef.current = now;
+        listStructureChanged = true;
 
         const allowSpecial =
           questionsSinceSpecialAuraRef.current >= SPECIAL_AURA_COOLDOWN_QUESTIONS;
@@ -607,9 +619,10 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
         }
       }
 
-      // 2. Mover questões para baixo & Detecção da Linha Vermelha (yPercent >= 88)
+      // 2. Mover questões para baixo in-place + atualizar GPU via translate3d sem re-render React a 60 FPS
       let floorHits = 0;
       const nextList: ActiveFallingQuestion[] = [];
+      const trackHeight = trackAreaRef.current?.clientHeight ?? 0;
 
       for (const item of updated) {
         if (item.isDestroying) {
@@ -621,8 +634,16 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
 
         if (nextY >= 88) {
           floorHits++;
+          listStructureChanged = true;
         } else {
-          nextList.push({ ...item, yPercent: nextY });
+          item.yPercent = nextY;
+          nextList.push(item);
+          const node = itemNodesRef.current.get(item.instanceId);
+          if (node && trackHeight > 0) {
+            const yPx = (nextY / 100) * trackHeight;
+            const isCenter = item.laneXPercent >= 40 && item.laneXPercent <= 60;
+            node.style.transform = `translate3d(${isCenter ? "-50%" : "0px"}, ${yPx.toFixed(1)}px, 0)`;
+          }
         }
       }
 
@@ -646,6 +667,11 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
         if (collision.shieldConsumed) {
           hasShieldRef.current = false;
           setHasShield(false);
+          // Cooldown do escudo começa no CONSUMO do escudo (não na ativação)
+          const sCooldownEnds = now + SHIELD_COOLDOWN_MS;
+          shieldCooldownEndsAtRef.current = sCooldownEnds;
+          setShieldCooldownEndsAt(sCooldownEnds);
+          setNowTimestamp(now);
           playTone(440, 0.25, "square", 0.08);
           showBanner("🛡️ Escudo de Blindagem absorveu o impacto!", 2500);
         }
@@ -671,9 +697,11 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
         }
       }
 
-      // 4. Atualiza lista de questões e sincroniza a mira apenas quando necessário
+      // 4. Sincroniza estado React APENAS quando itens nascem, colidem ou são removidos (elimina 60 re-renders/s!)
       fallingItemsRef.current = nextList;
-      setFallingItems(nextList);
+      if (listStructureChanged) {
+        setFallingItems([...nextList]);
+      }
 
       const nextTargetId = selectBestTargetId(nextList, activeTargetIdRef.current);
       if (nextTargetId !== activeTargetIdRef.current) {
@@ -698,6 +726,9 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
   const handleAnswer = useCallback(
     (selectedOption: string) => {
       if (phaseRef.current !== "playing" || finishedRef.current) return;
+      const now = Date.now();
+      // Cooldown anti-brute-force após resposta errada (impede spam lucrativo de V/F ou 1-4)
+      if (now < errorCooldownUntilRef.current) return;
 
       const currentTargetId = activeTargetIdRef.current;
       if (!currentTargetId) return;
@@ -716,12 +747,12 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
       }
 
       const res = resolveAnswer(targetItem.data, selectedOption, comboRef.current);
-      const now = Date.now();
 
       if (res.isCorrect) {
         // Disparo do feixe laser animado até o alvo + som blaster laser
         playLaserShoot();
         const auraCfg = AURA_CONFIGS[targetItem.data.aura];
+        const laserSeq = ++laserSeqRef.current;
         setLaserEffect({
           targetX: targetItem.laneXPercent,
           targetY: targetItem.yPercent,
@@ -755,7 +786,7 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
         comboRef.current = res.newCombo;
         setCombo(res.newCombo);
         setMaxCombo((m) => Math.max(m, res.newCombo));
-        clock.addBonus(3);
+        if (!isRanked) clock.addBonus(3);
 
         // 1. Mecânica de "Sorte Divina": 10% de chance de restaurar vida com 1 coração
         if (livesRef.current === 1 && Math.random() < RECOVER_LIFE_CHANCE) {
@@ -809,13 +840,10 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
         if (!hasShieldRef.current && !isShieldCooldown) {
           const nextSProg = shieldProgressRef.current + 1;
           if (nextSProg >= SHIELD_COMBO_REQ) {
-            const sCooldownEnds = now + SHIELD_COOLDOWN_MS;
             hasShieldRef.current = true;
-            shieldCooldownEndsAtRef.current = sCooldownEnds;
             shieldProgressRef.current = 0;
             setNowTimestamp(now);
             setHasShield(true);
-            setShieldCooldownEndsAt(sCooldownEnds);
             setShieldProgress(0);
 
             const nextCnt = shieldActivationsCountRef.current + 1;
@@ -844,7 +872,9 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
 
         // Impacto do laser e explosão procedural de partículas
         scheduleTimeout(() => {
-          setLaserEffect(null);
+          if (laserSeqRef.current === laserSeq) {
+            setLaserEffect(null);
+          }
 
           const particleCount = 14;
           const particles: ExplosionParticle[] = Array.from({ length: particleCount }).map(
@@ -883,17 +913,33 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
           }, 360);
         }, 120);
       } else {
-        // Resposta Incorreta: Dispara laser vermelho + som blaster + som específico de erro do Space Quest
-        // Contabiliza -5 pontos (ou a penalidade específica da aura da questão)
+        // Resposta Incorreta: Dispara laser vermelho + cooldown anti-brute-force (750ms) + avanço de queda (+15%)
         playLaserShoot();
         playSpaceQuestWrong();
+        errorCooldownUntilRef.current = now + 750;
+        setErrorCooldown(true);
+        scheduleTimeout(() => setErrorCooldown(false), 750);
+
+        // Avança a questão errada na direção da barreira (impede brute-force sem risco de vida)
+        targetItem.yPercent = Math.min(87, targetItem.yPercent + 15);
+        const node = itemNodesRef.current.get(targetItem.instanceId);
+        const trackHeight = trackAreaRef.current?.clientHeight ?? 0;
+        if (node && trackHeight > 0) {
+          const yPx = (targetItem.yPercent / 100) * trackHeight;
+          const isCenter = targetItem.laneXPercent >= 40 && targetItem.laneXPercent <= 60;
+          node.style.transform = `translate3d(${isCenter ? "-50%" : "0px"}, ${yPx.toFixed(1)}px, 0)`;
+        }
+
+        const errLaserSeq = ++laserSeqRef.current;
         setLaserEffect({
           targetX: targetItem.laneXPercent,
           targetY: targetItem.yPercent,
           color: "#ef4444",
           isCorrect: false,
         });
-        scheduleTimeout(() => setLaserEffect(null), 200);
+        scheduleTimeout(() => {
+          if (laserSeqRef.current === errLaserSeq) setLaserEffect(null);
+        }, 200);
 
         const penaltyDelta =
           res.scoreDelta < 0
@@ -1136,15 +1182,12 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
               ref={gameAreaRef}
               style={{
                 backgroundColor: "#050714",
-                minHeight: "640px",
-                height: "76vh",
-                maxHeight: "820px",
               }}
-              className="relative w-full rounded-3xl border-2 border-sky-500/40 shadow-[0_0_40px_rgba(56,189,248,0.25)] flex flex-col justify-between overflow-hidden p-4 select-none text-white font-sans"
+              className="relative w-full min-h-[480px] h-[calc(100dvh-5.5rem)] max-h-[820px] rounded-3xl border-2 border-sky-500/40 shadow-[0_0_40px_rgba(56,189,248,0.25)] flex flex-col justify-between overflow-hidden p-3 sm:p-4 select-none text-white font-sans"
             >
-              {/* Dynamic Starfield Background */}
+              {/* Lightweight Starfield Background (GPU-friendly em Android simples) */}
               <div className="absolute inset-0 pointer-events-none overflow-hidden">
-                {stars.map((st) => (
+                {stars.slice(0, 36).map((st) => (
                   <div
                     key={st.id}
                     className="absolute rounded-full bg-white"
@@ -1154,24 +1197,18 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
                       width: `${st.size}px`,
                       height: `${st.size}px`,
                       opacity: st.opacity,
-                      boxShadow:
-                        st.size > 2.2
-                          ? "0 0 8px rgba(56,189,248,0.9)"
-                          : "0 0 3px rgba(255,255,255,0.7)",
-                      animation: `pulse ${2 + (st.id % 3)}s infinite ease-in-out`,
-                      animationDelay: `${st.blinkDelay}s`,
                     }}
                   />
                 ))}
 
-                {/* Deep Space Cosmic Nebula Glows */}
-                <div className="absolute top-1/4 -left-20 w-80 h-80 rounded-full bg-indigo-900/25 blur-3xl pointer-events-none" />
-                <div className="absolute top-1/3 -right-20 w-96 h-96 rounded-full bg-purple-900/25 blur-3xl pointer-events-none" />
-                <div className="absolute bottom-1/4 left-1/3 w-96 h-96 rounded-full bg-sky-900/25 blur-3xl pointer-events-none" />
+                {/* Deep Space Cosmic Nebula Glows (apenas desktop para preservar GPU mobile) */}
+                <div className="hidden sm:block absolute top-1/4 -left-20 w-80 h-80 rounded-full bg-indigo-900/25 blur-3xl pointer-events-none" />
+                <div className="hidden sm:block absolute top-1/3 -right-20 w-96 h-96 rounded-full bg-purple-900/25 blur-3xl pointer-events-none" />
+                <div className="hidden sm:block absolute bottom-1/4 left-1/3 w-96 h-96 rounded-full bg-sky-900/25 blur-3xl pointer-events-none" />
               </div>
 
               {/* HUD Superior: Vidas, Pontuação, Ampulheta, Escudo, Tempo */}
-              <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl border border-sky-500/30 bg-slate-950/85 backdrop-blur-md shadow-xl">
+              <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl border border-sky-500/30 bg-slate-950/90 sm:backdrop-blur-md shadow-xl">
                 {/* Lado Esquerdo: Pontuação e Combo */}
                 <div className="flex items-center gap-3">
                   <div className="flex items-center gap-3">
@@ -1364,7 +1401,7 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
               )}
 
               {/* Área de Trilha Espacial com Questões em Queda */}
-              <div className="relative flex-1 w-full my-2 min-h-[340px]">
+              <div ref={trackAreaRef} className="relative flex-1 w-full my-2 min-h-[260px]">
                 {fallingItems.map((item) => {
                   const auraCfg = AURA_CONFIGS[item.data.aura];
                   const isTarget = item.instanceId === activeTargetId && !item.isDestroying;
@@ -1372,24 +1409,44 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
                   const isLeftLane = item.laneXPercent < 40;
                   const isRightLane = item.laneXPercent > 60;
                   const isLongPrompt = item.data.prompt.length > 16;
+                  const trackH = trackAreaRef.current?.clientHeight ?? 360;
+                  const initialYPx = (item.yPercent / 100) * trackH;
+                  const tx = !isLeftLane && !isRightLane ? "-50%" : "0px";
                   const positionStyle: React.CSSProperties = isLeftLane
-                    ? { left: "2%", top: `${item.yPercent}%`, maxWidth: "47%" }
+                    ? {
+                        left: "2%",
+                        top: 0,
+                        transform: `translate3d(0px, ${initialYPx.toFixed(1)}px, 0)`,
+                        maxWidth: "47%",
+                      }
                     : isRightLane
-                      ? { right: "2%", top: `${item.yPercent}%`, maxWidth: "47%" }
-                      : { left: "50%", top: `${item.yPercent}%`, maxWidth: "94%" };
+                      ? {
+                          right: "2%",
+                          top: 0,
+                          transform: `translate3d(0px, ${initialYPx.toFixed(1)}px, 0)`,
+                          maxWidth: "47%",
+                        }
+                      : {
+                          left: "50%",
+                          top: 0,
+                          transform: `translate3d(${tx}, ${initialYPx.toFixed(1)}px, 0)`,
+                          maxWidth: "94%",
+                        };
 
                   return (
                     <div
                       key={item.instanceId}
+                      ref={(el) => {
+                        if (el) itemNodesRef.current.set(item.instanceId, el);
+                        else itemNodesRef.current.delete(item.instanceId);
+                      }}
                       onClick={() => {
                         if (!item.isDestroying) {
                           activeTargetIdRef.current = item.instanceId;
                           setActiveTargetId(item.instanceId);
                         }
                       }}
-                      className={`absolute cursor-pointer select-none will-change-[top] ${
-                        !isLeftLane && !isRightLane ? "-translate-x-1/2" : ""
-                      } ${
+                      className={`absolute cursor-pointer select-none will-change-transform ${
                         item.isDestroying
                           ? "pointer-events-none"
                           : isTarget
@@ -1596,8 +1653,9 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
                         <button
                           key={`${currentTarget.instanceId}_${opt}_${idx}`}
                           type="button"
+                          disabled={errorCooldown}
                           onClick={() => handleAnswer(opt)}
-                          className={`flex-1 min-w-[70px] h-12 rounded-xl font-mono text-lg sm:text-xl font-black transition-all cursor-pointer shadow-lg active:scale-95 border-2 flex flex-col items-center justify-center leading-none ${
+                          className={`flex-1 min-w-[70px] h-12 rounded-xl font-mono text-lg sm:text-xl font-black transition-all cursor-pointer shadow-lg active:scale-95 border-2 flex flex-col items-center justify-center leading-none disabled:opacity-50 disabled:cursor-not-allowed ${
                             currentTarget.data.kind === "logic"
                               ? opt === "V"
                                 ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/30 border-emerald-400"
@@ -1634,21 +1692,6 @@ export function SpaceQuestGame({ onExit, onStatsChange, isRanked }: GameComponen
                 )}
               </div>
             </div>
-
-            {/* Sway animation styling */}
-            <style>{`
-              @keyframes sway {
-                0%, 100% {
-                  transform: translateY(0px) rotate(0deg);
-                }
-                25% {
-                  transform: translateY(-5px) translateX(-7px) rotate(-1.5deg);
-                }
-                75% {
-                  transform: translateY(-4px) translateX(7px) rotate(1.5deg);
-                }
-              }
-            `}</style>
           </div>
         )}
       </div>

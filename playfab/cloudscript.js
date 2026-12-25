@@ -7,7 +7,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 // Limites máximos plausíveis por partida para validação Anti-Cheat no servidor
-var CLOUDSCRIPT_VERSION = "3.0.0";
+var CLOUDSCRIPT_VERSION = "3.2.0";
 
 var MAX_SCORE_BY_GAME = {
   logica: 480,
@@ -20,7 +20,8 @@ var MAX_SCORE_BY_GAME = {
   minado: 1500,
   completar: 900,
   rpg: 3000,
-  spacequest: 3000
+  spacequest: 3000,
+  masmorra: 5000
 };
 
 var CRITICAL_CONFIG_COLLECTIONS = [
@@ -78,6 +79,7 @@ var CORE_CONFIG_KEYS = [
   "activitySeasonStartAt",
   "activitySeasonEndAt",
   "activitySeasonDurationDays",
+  "activitySeasonCycleMode",
   "activitySeasonName",
   "rankedSeasonStartAt",
   "rankedSeasonEndAt",
@@ -132,7 +134,9 @@ var DOMAIN_CONFIG_KEYS = {
     "activitySeasonStartAt",
     "activitySeasonEndAt",
     "activitySeasonDurationDays",
+    "activitySeasonCycleMode",
     "isBetaActive",
+    "persistedMedalPioneers",
     "rankedSeasonId",
     "rankedSeasonName",
     "rankedSeasonStartAt",
@@ -315,7 +319,7 @@ function mergeAdminConfigWithProtection(existing, incoming, args) {
 }
 
 /**
- * Registra o resultado de uma partida com validação Anti-Cheat no servidor
+ * Registra o resultado de uma partida com validação Anti-Cheat incremental no servidor
  * e atualiza os Leaderboards do PlayFab (XP_Total, XP_Season, Best_<gameId>, School_<slug>_XP).
  */
 handlers.RecordMatchResult = function (args, context) {
@@ -329,16 +333,49 @@ handlers.RecordMatchResult = function (args, context) {
   }
 
   var rawStats = Array.isArray(args && args.statistics) ? args.statistics : [];
+  var requestedStatNames = [];
+  for (var nIdx = 0; nIdx < rawStats.length; nIdx++) {
+    if (rawStats[nIdx] && typeof rawStats[nIdx].StatisticName === "string") {
+      requestedStatNames.push(rawStats[nIdx].StatisticName);
+    }
+  }
+
+  // Lê estatísticas atuais no servidor para impedir saltos arbitrários (ex.: XP_Total = 1.000.000 em 1 chamada)
+  var currentStatMap = {};
+  if (requestedStatNames.length > 0) {
+    try {
+      var curRes = server.GetPlayerStatistics({
+        PlayFabId: currentPlayerId,
+        StatisticNames: requestedStatNames
+      });
+      if (curRes && Array.isArray(curRes.Statistics)) {
+        for (var cIdx = 0; cIdx < curRes.Statistics.length; cIdx++) {
+          var cs = curRes.Statistics[cIdx];
+          if (cs && typeof cs.StatisticName === "string") {
+            currentStatMap[cs.StatisticName] = Math.max(0, Math.floor(Number(cs.Value) || 0));
+          }
+        }
+      }
+    } catch (eCur) {
+      currentStatMap = {};
+    }
+  }
+
+  var MAX_SINGLE_XP_JUMP = 500;
+  var MAX_SINGLE_MEDALS_JUMP = 25;
   var statsToUpdate = [];
   for (var i = 0; i < rawStats.length; i++) {
     var st = rawStats[i];
     if (!st || typeof st.StatisticName !== "string") continue;
     var name = st.StatisticName;
     var val = Math.max(0, Math.floor(Number(st.Value) || 0));
+    var prevVal = currentStatMap[name] || 0;
 
     if (name === "XP_Total" || isValidSeasonXpStatName(name)) {
+      if (val > prevVal + MAX_SINGLE_XP_JUMP) val = prevVal + MAX_SINGLE_XP_JUMP;
       if (val > 1000000) val = 1000000;
     } else if (name === "Medals_Total") {
+      if (val > prevVal + MAX_SINGLE_MEDALS_JUMP) val = prevVal + MAX_SINGLE_MEDALS_JUMP;
       if (val > 500) val = 500;
     } else if (name.indexOf("Best_") === 0) {
       // Valida contra o teto do próprio jogo da estatística (inclui Best_<game>_Current / Best_<game>_etapa_*)
@@ -350,6 +387,7 @@ handlers.RecordMatchResult = function (args, context) {
       // Aceita apenas estatísticas de escolas oficiais da allowlist (School_<slug>_XP)
       var schoolMatch = name.match(/^School_([a-z0-9_]+)_XP$/);
       if (!schoolMatch || !ALLOWED_SCHOOL_SLUGS[schoolMatch[1]]) continue;
+      if (val > prevVal + MAX_SINGLE_XP_JUMP) val = prevVal + MAX_SINGLE_XP_JUMP;
       if (val > 1000000) val = 1000000;
     } else {
       continue;
@@ -531,9 +569,10 @@ function appendServerRankedLedger(playFabId, entry) {
 
 /**
  * Registra uma partida da Ranqueada de forma autoritativa no servidor:
- * - Valida a pontuação (base 10 - erros, piso 1) e aplica teto anti-abuso;
- * - Atualiza o Leaderboard oficial `Ranked_Season_<N>` no PlayFab;
- * - Grava o lançamento imutável no `UserReadOnlyData["RankedLedger"]`.
+ * - Valida esforço proporcional anti-AFK (exige >= 5 acertos para 10 pts; 1 acerto + AFK = máx 2 pts);
+ * - Valida teto diário de 60 entradas, contagem real de 10 partidas perfeitas antes do bônus +25 pts
+ *   e multiplicador de evento ativo no TitleData;
+ * - Atualiza o Leaderboard oficial `Ranked_Season_<N>` e grava no `UserReadOnlyData["RankedLedger"]`.
  */
 handlers.RecordRankedMatch = function (args, context) {
   var seasonId = Math.max(1, Math.floor(Number(args && args.seasonId) || 1));
@@ -543,30 +582,90 @@ handlers.RecordRankedMatch = function (args, context) {
   var score = Math.max(0, Math.floor(Number(args && args.score) || 0));
   var rawDelta = Math.max(0, Math.floor(Number(args && args.pointsDelta) || 0));
   var requestedDailyBonus = Boolean(args && args.dailyBonusAwarded);
-
-  // Fórmula autoritativa no servidor: exige participação real (correct > 0 || score > 0) e usa piso 1 (máx 3x evento)
-  var baseMatchPoints = (correct <= 0 && score <= 0) ? 0 : Math.max(1, 10 - wrong);
-  var maxMatchDelta = baseMatchPoints * 3;
-  var grantedDailyBonus = false;
   var todayKey = getCoariDateKeyFromNow();
 
-  if (requestedDailyBonus && wrong === 0 && (correct > 0 || score > 0)) {
-    try {
-      var internalBonus = server.GetUserInternalData({
-        PlayFabId: currentPlayerId,
-        Keys: ["RankedDailyBonusDate"]
-      });
-      var lastBonusDate =
-        internalBonus &&
-        internalBonus.Data &&
-        internalBonus.Data.RankedDailyBonusDate &&
-        internalBonus.Data.RankedDailyBonusDate.Value;
-      if (lastBonusDate !== todayKey) {
-        grantedDailyBonus = true;
+  // Carrega contador diário autoritativo do jogador em UserInternalData
+  var tracker = { dateKey: todayKey, matches: 0, flawless: 0, bonusGranted: false };
+  try {
+    var internalData = server.GetUserInternalData({
+      PlayFabId: currentPlayerId,
+      Keys: ["RankedDailyTracker", "RankedDailyBonusDate"]
+    });
+    if (internalData && internalData.Data && internalData.Data.RankedDailyTracker && internalData.Data.RankedDailyTracker.Value) {
+      var parsedT = JSON.parse(internalData.Data.RankedDailyTracker.Value);
+      if (parsedT && parsedT.dateKey === todayKey) {
+        tracker.matches = Math.max(0, Math.floor(Number(parsedT.matches) || 0));
+        tracker.flawless = Math.max(0, Math.floor(Number(parsedT.flawless) || 0));
+        tracker.bonusGranted = Boolean(parsedT.bonusGranted);
       }
-    } catch (e) {
-      grantedDailyBonus = false;
     }
+    if (
+      internalData &&
+      internalData.Data &&
+      internalData.Data.RankedDailyBonusDate &&
+      internalData.Data.RankedDailyBonusDate.Value === todayKey
+    ) {
+      tracker.bonusGranted = true;
+    }
+  } catch (eTrack) {
+    // Mantém tracker zerado para o dia
+  }
+
+  if (tracker.matches >= 60) {
+    return {
+      ok: false,
+      error: "Limite diário de 60 partidas ranqueadas atingido.",
+      seasonId: seasonId,
+      pointsDelta: 0
+    };
+  }
+
+  // Fórmula autoritativa anti-AFK no servidor: exige >= 5 acertos para destravar 10 pts base
+  var hasParticipation = correct + wrong >= 1 || score > 0;
+  var effortCap = correct >= 5 ? 10 : (correct > 0 ? Math.min(10, correct * 2) : (score > 0 ? 2 : 1));
+  var baseMatchPoints = hasParticipation ? Math.max(1, Math.min(effortCap, 10 - wrong)) : 0;
+
+  // Verifica multiplicador máximo de evento ativo no TitleData (em vez de aceitar 3x incondicionalmente)
+  var allowedRankedMult = 1;
+  try {
+    var titleCfg = loadServerTitleConfigSafe();
+    var nowMs = Date.now();
+    var evLists = [];
+    if (Array.isArray(titleCfg.specialEvents)) evLists.push(titleCfg.specialEvents);
+    if (Array.isArray(titleCfg.recurringEvents)) evLists.push(titleCfg.recurringEvents);
+    for (var li = 0; li < evLists.length; li++) {
+      var arr = evLists[li];
+      for (var ei = 0; ei < arr.length; ei++) {
+        var ev = arr[ei];
+        if (!ev || ev.enabled === false) continue;
+        var mVal = Number(ev.rankedMultiplier || 1);
+        if (!isFinite(mVal) || mVal <= 1) continue;
+        if (ev.startAt && ev.endAt) {
+          var sMs = new Date(ev.startAt).getTime();
+          var eMs = new Date(ev.endAt).getTime();
+          if (isFinite(sMs) && isFinite(eMs) && nowMs >= sMs && nowMs <= eMs) {
+            allowedRankedMult = Math.min(3, Math.max(allowedRankedMult, mVal));
+          }
+        } else {
+          allowedRankedMult = Math.min(3, Math.max(allowedRankedMult, mVal));
+        }
+      }
+    }
+  } catch (eMult) {
+    allowedRankedMult = 1;
+  }
+
+  var maxMatchDelta = Math.round(baseMatchPoints * allowedRankedMult);
+  var isFlawless = hasParticipation && wrong === 0 && correct >= 5;
+  if (hasParticipation) {
+    tracker.matches += 1;
+    if (isFlawless) tracker.flawless += 1;
+  }
+
+  var grantedDailyBonus = false;
+  if (requestedDailyBonus && isFlawless && !tracker.bonusGranted && tracker.flawless >= 10) {
+    grantedDailyBonus = true;
+    tracker.bonusGranted = true;
   }
 
   var maxSingleMatchDelta = maxMatchDelta + (grantedDailyBonus ? 25 : 0);
@@ -594,15 +693,19 @@ handlers.RecordRankedMatch = function (args, context) {
     Statistics: [{ StatisticName: statName, Value: nextTotal }]
   });
 
-  if (grantedDailyBonus) {
-    try {
-      server.UpdateUserInternalData({
-        PlayFabId: currentPlayerId,
-        Data: { RankedDailyBonusDate: todayKey }
-      });
-    } catch (e2) {
-      // Ignora falha não-crítica de marcação de bônus
+  try {
+    var internalUpdates = {
+      RankedDailyTracker: JSON.stringify(tracker)
+    };
+    if (grantedDailyBonus) {
+      internalUpdates.RankedDailyBonusDate = todayKey;
     }
+    server.UpdateUserInternalData({
+      PlayFabId: currentPlayerId,
+      Data: internalUpdates
+    });
+  } catch (e2) {
+    // Ignora falha não-crítica de persistência do tracker
   }
 
   if (safeDelta > 0) {
@@ -615,7 +718,15 @@ handlers.RecordRankedMatch = function (args, context) {
     });
   }
 
-  return { ok: true, seasonId: seasonId, pointsDelta: safeDelta, tournamentPoints: nextTotal };
+  return {
+    ok: true,
+    seasonId: seasonId,
+    pointsDelta: safeDelta,
+    tournamentPoints: nextTotal,
+    dailyMatches: tracker.matches,
+    dailyFlawless: tracker.flawless,
+    dailyBonusGranted: grantedDailyBonus
+  };
 };
 
 /**
@@ -1083,8 +1194,7 @@ handlers.ClaimPromoCode = function (args, context) {
   target.claimedByPlayFabId = currentPlayerId;
   target.claimedByStudentId = String((args && args.studentId) || currentPlayerId);
   target.claimedByNick = String((args && args.nick) || "");
-  target.claimedByFullName = String((args && args.fullName) || "");
-  target.claimedBySchool = String((args && args.school) || "");
+  // LGPD: não armazena nome completo nem escola no catálogo de promo codes
   target.claimedAt = nowIso;
 
   store.catalog[targetIndex] = target;
@@ -1260,7 +1370,11 @@ handlers.ServerPurchaseCosmetic = function (args, context) {
 
   var titleCfg = loadServerTitleConfigSafe();
   var catalogArr = kind === "aura" ? titleCfg.aurasCatalog : titleCfg.avatarsCatalog;
+  var hasServerCatalog = Array.isArray(catalogArr) && catalogArr.length > 0;
   var catalogItem = findByIdInArray(catalogArr, itemId);
+  if (hasServerCatalog && !catalogItem) {
+    return { ok: false, error: "Item não encontrado no catálogo oficial do servidor." };
+  }
   if (catalogItem && catalogItem.enabled === false) {
     return { ok: false, error: "Este item não está disponível na loja no momento." };
   }
@@ -1272,7 +1386,7 @@ handlers.ServerPurchaseCosmetic = function (args, context) {
         ? catalogItem.pricePoints
         : Number(args && args.price);
   var price = Math.floor(Number(rawPrice) || 0);
-  if (price <= 0 || price > 100000) {
+  if (price < 10 || price > 100000) {
     return { ok: false, error: "Preço inválido para compra na loja." };
   }
 
@@ -1339,7 +1453,11 @@ handlers.ServerPurchaseCardPack = function (args, context) {
   }
 
   var titleCfg = loadServerTitleConfigSafe();
+  var hasServerPacks = Array.isArray(titleCfg.cardPacks) && titleCfg.cardPacks.length > 0;
   var packDef = findByIdInArray(titleCfg.cardPacks, packId);
+  if (hasServerPacks && !packDef) {
+    return { ok: false, error: "Pacote não encontrado no catálogo oficial do servidor." };
+  }
   if (packDef && (packDef.enabled === false || packDef.showInStore === false)) {
     return { ok: false, error: "Este pacote não está disponível na loja." };
   }
@@ -1348,7 +1466,7 @@ handlers.ServerPurchaseCardPack = function (args, context) {
     packDef && typeof packDef.priceCoins === "number"
       ? Math.floor(packDef.priceCoins)
       : Math.floor(Number(args && args.unitPrice) || 0);
-  if (unitPrice <= 0 || unitPrice > 100000) {
+  if (unitPrice < 10 || unitPrice > 100000) {
     return { ok: false, error: "Preço de pacote inválido." };
   }
 
@@ -1414,9 +1532,10 @@ handlers.ServerOpenChest = function (args, context) {
   profile.chestsOpenedTotal = Math.max(0, Math.floor(Number(profile.chestsOpenedTotal) || 0)) + 1;
 
   var rawRewards = (args && args.rewards && typeof args.rewards === "object") ? args.rewards : {};
-  var addCoins = Math.max(0, Math.min(10000, Math.floor(Number(rawRewards.coins) || 0)));
-  var addPoints = Math.max(0, Math.min(10000, Math.floor(Number(rawRewards.points) || 0)));
-  var rawPackIds = Array.isArray(rawRewards.packIds) ? rawRewards.packIds.slice(0, 10) : [];
+  // Tetos conservadores anti-inflação por abertura de baú (máx 500 moedas, 250 pontos, 3 pacotes)
+  var addCoins = Math.max(0, Math.min(500, Math.floor(Number(rawRewards.coins) || 0)));
+  var addPoints = Math.max(0, Math.min(250, Math.floor(Number(rawRewards.points) || 0)));
+  var rawPackIds = Array.isArray(rawRewards.packIds) ? rawRewards.packIds.slice(0, 3) : [];
 
   if (addCoins > 0) {
     profile.coins = Math.max(0, Math.floor(Number(profile.coins) || 0)) + addCoins;
@@ -1557,7 +1676,8 @@ handlers.AdminPurgeStudentAccount = function (args, context) {
           "PromoRateLimit",
           "ClaimedPromoCodes",
           "ClaimedPromoBatches",
-          "RankedDailyBonusDate"
+          "RankedDailyBonusDate",
+          "RankedDailyTracker"
         ]
       });
     } catch (e3) {
@@ -1601,11 +1721,17 @@ handlers.AdminPurgeStudentAccount = function (args, context) {
     pushUniqueKey(presenceKeys, "pres_" + ident);
   }
 
-  var removeSharedKeys = function (groupId, keys) {
-    if (!keys || keys.length === 0) return;
+  // Orçamento estrito de Server API calls para nunca estourar o limite de 25 calls do Legacy CloudScript
+  var apiCallBudget = 16;
+  var removeSharedKeys = function (groupId, keys, maxBatches) {
+    if (!keys || keys.length === 0 || apiCallBudget <= 0) return;
     var removedAny = false;
-    for (var start = 0; start < keys.length; start += 10) {
+    var limit = maxBatches || 2;
+    var batchesUsed = 0;
+    for (var start = 0; start < keys.length && batchesUsed < limit && apiCallBudget > 0; start += 10) {
       var batch = keys.slice(start, start + 10);
+      apiCallBudget -= 1;
+      batchesUsed += 1;
       try {
         server.UpdateSharedGroupData({
           SharedGroupId: groupId,
@@ -1621,40 +1747,44 @@ handlers.AdminPurgeStudentAccount = function (args, context) {
     }
   };
 
-  removeSharedKeys("SEMED_STUDENT_ROSTER_V1", rosterKeys);
-  var minSeasonClean = Math.max(1, rankedSeasonId - 2);
+  removeSharedKeys("SEMED_STUDENT_ROSTER_V1", rosterKeys, 1);
+  var minSeasonClean = Math.max(1, rankedSeasonId - 1);
   for (var sIdx = rankedSeasonId; sIdx >= minSeasonClean; sIdx--) {
-    removeSharedKeys("TOURNAMENT_SEASON_" + sIdx, tourKeys);
+    removeSharedKeys("TOURNAMENT_SEASON_" + sIdx, tourKeys, 1);
   }
-  removeSharedKeys("SEMED_PRESENCE_V3", presenceKeys);
-  removeSharedKeys("SEMED_PRESENCE_V2", presenceKeys);
+  removeSharedKeys("SEMED_PRESENCE_V3", presenceKeys, 1);
+  removeSharedKeys("SEMED_PRESENCE_V2", presenceKeys, 1);
 
-  // 3. Remove recibos de inbox em SEMED_ADMIN_NOTIFICATIONS_V1
-  try {
-    var notifRes = server.GetSharedGroupData({
-      SharedGroupId: "SEMED_ADMIN_NOTIFICATIONS_V1"
-    });
-    if (notifRes && notifRes.Data) {
-      var notifRemove = [];
-      var nKeys = getObjectKeys(notifRes.Data);
-      for (var nk = 0; nk < nKeys.length; nk++) {
-        var keyName = nKeys[nk];
-        for (var idIdx = 0; idIdx < identifiers.length; idIdx++) {
-          var tok = identifiers[idIdx];
-          if (
-            keyName.indexOf("inbox_read_" + tok + "_") === 0 ||
-            keyName.indexOf("inbox_claim_" + tok + "_") === 0
-          ) {
-            pushUniqueKey(notifRemove, keyName);
+  // 3. Remove recibos de inbox e notificações do aluno em SEMED_ADMIN_NOTIFICATIONS_V1
+  if (apiCallBudget >= 2) {
+    try {
+      apiCallBudget -= 1;
+      var notifRes = server.GetSharedGroupData({
+        SharedGroupId: "SEMED_ADMIN_NOTIFICATIONS_V1"
+      });
+      if (notifRes && notifRes.Data) {
+        var notifRemove = [];
+        var nKeys = getObjectKeys(notifRes.Data);
+        for (var nk = 0; nk < nKeys.length; nk++) {
+          var keyName = nKeys[nk];
+          for (var idIdx = 0; idIdx < identifiers.length; idIdx++) {
+            var tok = identifiers[idIdx];
+            if (
+              keyName.indexOf("inbox_read_" + tok + "_") === 0 ||
+              keyName.indexOf("inbox_claim_" + tok + "_") === 0 ||
+              keyName.indexOf("notif_" + tok + "_") === 0
+            ) {
+              pushUniqueKey(notifRemove, keyName);
+            }
           }
         }
+        if (notifRemove.length > 0) {
+          removeSharedKeys("SEMED_ADMIN_NOTIFICATIONS_V1", notifRemove, 3);
+        }
       }
-      if (notifRemove.length > 0) {
-        removeSharedKeys("SEMED_ADMIN_NOTIFICATIONS_V1", notifRemove);
-      }
+    } catch (e5) {
+      // SharedGroup pode não existir
     }
-  } catch (e5) {
-    // SharedGroup pode não existir
   }
 
   // 4. Remove registros do aluno de SEMED_GAME_RECORDS_V2

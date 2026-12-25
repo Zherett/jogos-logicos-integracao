@@ -1212,7 +1212,7 @@ function loadTournamentStore(now = new Date()): WeeklyTournamentStore {
           school: p.school,
           stage: pStage,
           level: p.level,
-          bestScore: Math.max(existingRecord?.bestScore ?? 0, (typeof p.tournamentPoints === "number" ? p.tournamentPoints : 0)),
+          bestScore: existingRecord?.bestScore ?? 0,
           totalEntries: Math.max(existingRecord?.totalEntries ?? 0, p.dailyTournamentEntries ?? 1),
           tournamentPoints: bestPts,
           dailyWinsCount: existingRecord?.dailyWinsCount ?? 0,
@@ -1952,6 +1952,35 @@ export async function spendPaidTournamentEntry(playerId: string, cost = TOURNAME
  * - Bônus de 10 partidas perfeitas sem erro no dia = +25 pontos
  * - Trava no zero: nunca desce abaixo de 0 pontos (Bronze I)
  */
+export const RANKED_FULL_POINTS_MIN_CORRECT = 5;
+
+/**
+ * Calcula os pontos base (0..10) de uma partida ranqueada com proteção anti-AFK:
+ * - Sem respostas e score 0: 0 pontos
+ * - Com participação real, exige >= 5 acertos para destravar teto de 10 pontos (1 acerto + AFK = máx 2 pts)
+ * - Penalidade de -1 por erro, preservando piso de 1 ponto quando houve participação.
+ */
+export function computeRankedMatchBasePoints(
+  correct: number,
+  wrong: number,
+  score: number,
+): number {
+  const safeCorrect = Math.max(0, Math.floor(Number(correct) || 0));
+  const safeWrong = Math.max(0, Math.floor(Number(wrong) || 0));
+  const safeScore = Math.max(0, Math.floor(Number(score) || 0));
+  const hasRealParticipation = safeCorrect + safeWrong >= 1 || safeScore > 0;
+  if (!hasRealParticipation) return 0;
+  const effortCap =
+    safeCorrect >= RANKED_FULL_POINTS_MIN_CORRECT
+      ? 10
+      : safeCorrect > 0
+        ? Math.min(10, safeCorrect * 2)
+        : safeScore > 0
+          ? 2
+          : 1;
+  return Math.max(1, Math.min(effortCap, 10 - safeWrong));
+}
+
 export async function recordWeeklyTournamentAttempt(args: {
   profile: PlayerProfile;
   score: number;
@@ -2006,10 +2035,13 @@ export async function recordWeeklyTournamentAttempt(args: {
   const effectiveEntriesToday = Math.max(currentDailyMatches, profileEntriesToday);
   const overDailyLimit = effectiveEntriesToday >= TOURNAMENT_DAILY_ENTRIES_LIMIT;
 
-  // Regra de pontuação ranqueada:
+  // Regra de pontuação ranqueada com proteção anti-AFK:
   // - Partida AFK (sem respostas e score 0) ou acima do teto diário: 0 pontos
-  // - Partida com participação real: Base 10 pontos, -1 por erro, piso mínimo de 1 ponto.
-  const baseEarned = !hasRealParticipation || overDailyLimit ? 0 : Math.max(1, 10 - safeWrong);
+  // - Participação real: esforço proporcional (mín. 5 acertos p/ 10 pts) - 1 por erro, piso de 1 ponto.
+  const baseEarned =
+    !hasRealParticipation || overDailyLimit
+      ? 0
+      : computeRankedMatchBasePoints(safeCorrect, safeWrong, safeScore);
   const eventBonuses = getActiveEventBonuses(
     store.gameId,
     1000,
@@ -2023,12 +2055,12 @@ export async function recordWeeklyTournamentAttempt(args: {
   const matchPoints = baseEarned > 0 ? Math.round(baseEarned * rankedMultiplier) : 0;
   let pointsDelta = matchPoints;
 
-  // Acompanhamento do bônus diário de 10 partidas perfeitas (exige 0 erros E participação real com >= 3 acertos ou vitória)
+  // Acompanhamento do bônus diário de 10 partidas perfeitas (exige 0 erros E participação real com >= 5 acertos ou vitória)
   const isFlawless =
     hasRealParticipation &&
     !overDailyLimit &&
     safeWrong === 0 &&
-    (safeCorrect >= 3 || isMatchVictory(safeScore, safeCorrect, safeWrong));
+    (safeCorrect >= RANKED_FULL_POINTS_MIN_CORRECT || isMatchVictory(safeScore, safeCorrect, safeWrong));
   const nextDailyMatches = hasRealParticipation ? currentDailyMatches + 1 : currentDailyMatches;
   const nextDailyWins = currentDailyFlawless + (isFlawless ? 1 : 0);
   const alreadyGotBonusToday = isSameDay ? Boolean(existing?.dailyBonusAwarded) : false;
@@ -2304,6 +2336,10 @@ export function countUnlockedTournamentRanks(points: number): {
   };
 }
 
+export function getMilestoneRequiredPoints(rankDef: Pick<TournamentRankDefinition, "minPoints">): number {
+  return rankDef.minPoints === 0 ? 1 : rankDef.minPoints;
+}
+
 export function getRankedMilestoneKey(seasonId: number, rankId: TournamentRankId): string {
   return `S${Math.max(1, Math.floor(seasonId))}:${rankId}`;
 }
@@ -2357,7 +2393,7 @@ export function claimRankedMilestoneReward(args: {
     ? Math.max(0, Math.floor(args.profile.bestTournamentPoints!))
     : 0;
   const peakPoints = Math.max(safeCurrentPts, safeProfilePts, safeBestPts);
-  const minRequired = rankDef.minPoints === 0 ? 1 : rankDef.minPoints;
+  const minRequired = getMilestoneRequiredPoints(rankDef);
   if (peakPoints < minRequired) {
     return {
       ok: false,

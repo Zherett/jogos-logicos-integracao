@@ -45,6 +45,7 @@ function SliderRow({
     const el = trackRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
     const raw = ((clientX - rect.left) / rect.width) * 100;
     const snapped = Math.round(raw / STEP) * STEP;
     onChange(Math.min(100, Math.max(0, snapped)));

@@ -101,6 +101,76 @@ export function computeMonthlyTournamentDates(
   );
 }
 
+export interface AnnualActivitySeasonDates {
+  start: Date;
+  end: Date;
+  year: number;
+  yearLabel: string;
+  durationDays: number;
+}
+
+/**
+ * Calcula início (01/01 00:00:00.000-04:00) e término (31/12 23:59:59.999-04:00)
+ * de um ano calendário da Temporada de Atividades no fuso oficial de Coari/AM (UTC-4).
+ * Suporta anos normais (365 dias) e bissextos (366 dias).
+ */
+export function computeAnnualActivitySeasonDates(
+  year?: number,
+  referenceDate: Date = getOfficialNow(),
+): AnnualActivitySeasonDates {
+  const safeMs =
+    referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())
+      ? referenceDate.getTime()
+      : getOfficialNowMs();
+  const shifted = new Date(safeMs + OFFICIAL_COARI_UTC_OFFSET_MS);
+  const targetYear =
+    typeof year === "number" && Number.isFinite(year)
+      ? Math.trunc(year)
+      : shifted.getUTCFullYear();
+
+  // 01/01 00:00:00.000 UTC-4 === 01/01 04:00:00.000 UTC
+  const start = new Date(Date.UTC(targetYear, 0, 1, 4, 0, 0, 0));
+  // 31/12 23:59:59.999 UTC-4 === 01/01/(ano+1) 03:59:59.999 UTC
+  const end = new Date(Date.UTC(targetYear + 1, 0, 1, 3, 59, 59, 999));
+  const isLeapYear =
+    (targetYear % 4 === 0 && targetYear % 100 !== 0) || targetYear % 400 === 0;
+
+  return {
+    start,
+    end,
+    year: targetYear,
+    yearLabel: String(targetYear),
+    durationDays: isLeapYear ? 366 : 365,
+  };
+}
+
+/**
+ * Calcula o próximo ciclo anual da Temporada de Atividades ao encerrar a temporada atual.
+ * Ex.: Temporada encerrando em 31/12/2026 23:59:59 UTC-4 -> 01/01/2027 00:00:00 até 31/12/2027 23:59:59.999 UTC-4.
+ * Se acionado manualmente no meio do ano atual (ex.: 15/11/2026), agenda o próximo encerramento em 31/12/2026
+ * ou, se previousEndIso já for 31/12/2026, avança para o ano seguinte (2027).
+ */
+export function computeNextAnnualActivitySeasonDates(
+  previousEndIso?: string | null,
+  now: Date = getOfficialNow(),
+): AnnualActivitySeasonDates {
+  const currentYearCycle = computeAnnualActivitySeasonDates(undefined, now);
+  if (previousEndIso) {
+    const prevEnd = new Date(previousEndIso);
+    if (!Number.isNaN(prevEnd.getTime())) {
+      const prevParts = getCoariTimeParts(prevEnd);
+      // Se a temporada anterior encerrava em 31/12 do ano X, avança para o ano X+1
+      if (prevParts.month0 === 11 && prevParts.day === 31) {
+        const nextFromPrev = computeAnnualActivitySeasonDates(prevParts.year + 1, now);
+        if (nextFromPrev.end.getTime() >= now.getTime()) {
+          return nextFromPrev;
+        }
+      }
+    }
+  }
+  return currentYearCycle;
+}
+
 /**
  * Calcula o próximo ciclo mensal do Torneio Ranqueado ao encerrar a temporada atual.
  * Ex.: Beta terminando em 31/12/2026 -> Janeiro/2027 (01/01/2027 00:00 até 31/01/2027 23:59:59 UTC-4);

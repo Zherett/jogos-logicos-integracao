@@ -53,6 +53,7 @@ export function RoboGridGame({ onExit, onStatsChange, isRanked }: Props) {
   const [streak, setStreak] = useState(0);
   const [board, setBoard] = useState<Board>(() => randomBoard());
   const [question, setQuestion] = useState<Question | null>(null);
+  const [questionSeq, setQuestionSeq] = useState(0);
   const [feedback, setFeedback] = useState<"correct" | "wrong" | null>(null);
   const [highlight, setHighlight] = useState<Coord | null>(null);
   const [showLevelUp, setShowLevelUp] = useState<number | null>(null);
@@ -133,6 +134,7 @@ export function RoboGridGame({ onExit, onStatsChange, isRanked }: Props) {
     const b = randomBoard();
     setBoard(b);
     setQuestion(makeQuestionForLevel(lvl, b));
+    setQuestionSeq((n) => n + 1);
     setHighlight(null);
     setFeedback(null);
     setPickedRobotIdx(null);
@@ -144,7 +146,7 @@ export function RoboGridGame({ onExit, onStatsChange, isRanked }: Props) {
       beep(660, 0.1, "triangle");
       schedule(() => beep(990, 0.16, "triangle"), 90);
       setCorrect((c) => c + 1);
-      if (bonusOn) clock.addBonus();
+      if (bonusOn && !isRanked) clock.addBonus();
       const next = streak + 1;
       const willLevelUp = next >= LEVEL_UP_STREAK && level < MAX_LEVEL;
       if (willLevelUp) {
@@ -294,7 +296,7 @@ export function RoboGridGame({ onExit, onStatsChange, isRanked }: Props) {
             {q.kind === "color" && "Qual é a cor da posição"}
             {q.kind === "robot" && "Movimento do robô"}
           </p>
-          <div key={JSON.stringify(q)} className="animate-pop-in font-display text-xl sm:text-2xl font-extrabold text-primary leading-tight">
+          <div key={questionSeq} className="animate-pop-in font-display text-xl sm:text-2xl font-extrabold text-primary leading-tight">
             {q.kind === "position" && coordLabel(q.target)}
             {q.kind === "color" && `${coordLabel(q.target)}?`}
             {q.kind === "robot" && q.moves.text}
@@ -314,7 +316,7 @@ export function RoboGridGame({ onExit, onStatsChange, isRanked }: Props) {
 
         {/* Answer area */}
         {q.kind === "color" && (
-          <div className="mt-2 grid grid-cols-5 gap-2">
+          <div className="mt-2 grid grid-cols-2 sm:grid-cols-5 gap-2">
             {q.options.map((c) => (
               <button
                 key={c}

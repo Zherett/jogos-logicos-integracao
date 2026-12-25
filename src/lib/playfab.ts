@@ -19,7 +19,12 @@ import {
   type PlatformAdminConfig,
   type ResetHistoryEntry,
 } from "./game-codes.ts";
-import { computeNextMonthlyTournamentDates, computeSeasonDates, extendSeasonDate } from "./season-cycle.ts";
+import {
+  computeNextAnnualActivitySeasonDates,
+  computeNextMonthlyTournamentDates,
+  computeSeasonDates,
+  extendSeasonDate,
+} from "./season-cycle.ts";
 import {
   ensureLevel5InitialLetterUnlock,
   mergeMonotonicCountRecords,
@@ -175,6 +180,7 @@ import {
   getTop1ConsecutiveWeeks,
   isFlawlessMatch,
   isMedalPreservedOnBetaEnd,
+  isMedalPreservedOnSeasonEnd,
   isX1ExclusiveMedal,
   MEDAL_XP_REWARDS,
   type PlayerUnlockedMedal,
@@ -237,6 +243,7 @@ import {
   finalizeRankedSeasonAndAwardMedalsViaInbox,
   parseTournamentSharedGroupRecords,
   pushSingleTournamentPlayerToPlayFab,
+  syncWeeklyTournamentWithPlayFab,
   upsertTournamentRecordForPlayer,
   TOURNAMENT_DAILY_FREE_ENTRIES,
   TOURNAMENT_RANKS,
@@ -253,7 +260,12 @@ import {
   sendAdminBroadcastMessage,
 } from "./inbox-messages.ts";
 import { checkEventObjectiveMet, getEventActivationKey } from "./custom-events.ts";
-import { invalidatePioneersCache } from "./medal-pioneers.ts";
+import {
+  computeMedalPioneers,
+  getCachedMedalPioneers,
+  invalidatePioneersCache,
+  mergePersistedMedalPioneers,
+} from "./medal-pioneers.ts";
 import {
   getPlayerRawLedgerEntries,
   mergePlayerScoreLedgerEntries,
@@ -397,6 +409,29 @@ export interface LgpdConsentRecord {
   guardianDeclared: boolean;
 }
 
+export interface SeasonMedalBaseline {
+  seasonId: number;
+  resetAt: string;
+  matchesPlayed: number;
+  wins: number;
+  normalMatches: number;
+  dailyMissionsCompleted: number;
+  weeklyMissionsCompleted: number;
+  x1Wins: number;
+  x1Matches: number;
+  x1SameSchoolWins: number;
+  x1OtherSchoolWins: number;
+  lifetimeCoins: number;
+  coinsSpentTotal: number;
+  cosmeticsPurchasedCount: number;
+  chestsOpenedTotal: number;
+  byGame: Record<string, { plays: number; wins: number; flawlessWins: number }>;
+  seasonPlayedGames: string[];
+  seasonFlawlessGames: string[];
+  seasonBestLevelByGame: Record<string, number>;
+  seasonBestScoreByGame: Record<string, number>;
+}
+
 export interface PlayerProfile {
   id: string;
   playfabId?: string;
@@ -453,6 +488,7 @@ export interface PlayerProfile {
   retroactiveMedalCoinsGrantedAt?: string;
   retroactiveDay1GrantedAt?: string;
   coinRewardedMedalIds?: Record<string, number>;
+  seasonMedalBaseline?: SeasonMedalBaseline;
   streakDays?: number;
   lastActiveDate?: string;
   activeDates?: string[];
@@ -1441,7 +1477,108 @@ export function executeRankingReset(options: {
  * - Se isBetaEnd === false (resets pós-beta a cada 2 meses):
  *   - Zera nível/XP para 1.
  *   - Converte pontos em moedas.
- *   - AS MEDALHAS NÃO SÃO REMOVIDAS (permanecem intactas).
+/**
+ * Constrói a linha de base (`seasonMedalBaseline`) de um aluno no momento do encerramento
+ * da Temporada de Atividades. Permite preservar `acc.stats` e os contadores gerais intactos
+ * enquanto o avaliador de medalhas comuns conta apenas o progresso obtido na nova temporada.
+ */
+function buildSeasonMedalBaseline(
+  acc: StoredAccount,
+  nextSeasonId: number,
+  nowIso: string,
+  enabledGames?: Partial<Record<GameId, boolean>>,
+): SeasonMedalBaseline {
+  const p = acc.profile;
+  const stats = Array.isArray(acc.stats) ? acc.stats : [];
+  const aggregated = aggregateStatsByGame(stats, enabledGames);
+  const byGame: Record<string, { plays: number; wins: number; flawlessWins: number }> = {};
+  let totalStatsPlays = 0;
+  let totalStatsWins = 0;
+  for (const [gId, row] of aggregated.entries()) {
+    const plays = Math.max(0, Math.floor(row.plays ?? 0));
+    const wins = Math.max(0, Math.floor(row.wins ?? 0));
+    const flawlessWins = Math.max(0, Math.floor(row.flawless_wins ?? 0));
+    byGame[gId] = { plays, wins, flawlessWins };
+    totalStatsPlays += plays;
+    totalStatsWins += wins;
+  }
+
+  const normalMatches = stats
+    .filter((s) => s.mode !== "x1_online" && s.mode !== "torneio_semanal")
+    .reduce((sum, s) => sum + Math.max(0, Number(s.plays) || 0), 0);
+
+  return {
+    seasonId: nextSeasonId,
+    resetAt: nowIso,
+    matchesPlayed: Math.max(0, Math.floor(p.matchesPlayed ?? 0), totalStatsPlays),
+    wins: Math.max(0, Math.floor(p.wins ?? 0), totalStatsWins),
+    normalMatches,
+    dailyMissionsCompleted: Math.max(0, Math.floor(p.dailyMissionsCompleted ?? 0)),
+    weeklyMissionsCompleted: Math.max(0, Math.floor(p.weeklyMissionsCompleted ?? 0)),
+    x1Wins: Math.max(0, Math.floor(p.x1Wins ?? 0)),
+    x1Matches: Math.max(0, Math.floor(p.x1Matches ?? 0)),
+    x1SameSchoolWins: Math.max(0, Math.floor(p.x1SameSchoolWins ?? 0)),
+    x1OtherSchoolWins: Math.max(0, Math.floor(p.x1OtherSchoolWins ?? 0)),
+    lifetimeCoins: Math.max(0, Math.floor(p.lifetimeCoins ?? 0), Math.floor(p.coins ?? 0)),
+    coinsSpentTotal: Math.max(0, Math.floor(p.coinsSpentTotal ?? 0)),
+    cosmeticsPurchasedCount: Array.isArray(p.purchasedCosmeticIds) ? p.purchasedCosmeticIds.length : 0,
+    chestsOpenedTotal: Math.max(0, Math.floor(p.chestsOpenedTotal ?? 0)),
+    byGame,
+    seasonPlayedGames: [],
+    seasonFlawlessGames: [],
+    seasonBestLevelByGame: {},
+    seasonBestScoreByGame: {},
+  };
+}
+
+/**
+ * Aplica as regras oficiais de encerramento da Temporada de Atividades a uma conta:
+ * - MANTÉM estatísticas por jogo (`acc.stats`) e contadores gerais (`wins`, `matchesPlayed`, `distinctGamesPlayed`).
+ * - ZERA XP (`xp`, `seasonXp`, `dailyXp`), Nível (`level = 1`, `levelStageProgress`) e `pointsBalance = 0` (SEM conversão em moedas).
+ * - GRAVA `seasonMedalBaseline` para evitar re-desbloqueio instantâneo de medalhas comuns.
+ * - REVOGA medalhas comuns em todo encerramento, preservando as 25 especiais fixas + medalhas customizadas/de evento do ADM.
+ */
+function applyActivitySeasonResetToAccount(
+  acc: StoredAccount,
+  nextSeasonId: number,
+  customMedals: Array<{ id: string; category?: string }> | undefined,
+  enabledGames: Partial<Record<GameId, boolean>> | undefined,
+  nowIso: string,
+  todayKey: string,
+): void {
+  acc.profile.seasonMedalBaseline = buildSeasonMedalBaseline(acc, nextSeasonId, nowIso, enabledGames);
+  acc.profile.seasonId = nextSeasonId;
+  acc.profile.seasonXp = 0;
+  acc.profile.xp = 0;
+  acc.profile.level = 1;
+  acc.profile.levelStageProgress = {
+    forLevel: 1,
+    matches: 0,
+    wins: 0,
+    distinctGames: [],
+  };
+  acc.profile.dailyXp = 0;
+  acc.profile.dailyXpDate = todayKey;
+
+  // Saldo de pontos é zerado sem conversão em moedas (função removida; careerPoints e coins permanecem intactos)
+  acc.profile.pointsBalance = 0;
+
+  // Revoga medalhas comuns mantendo as 25 especiais fixas + todas as medalhas customizadas/de evento criadas pelo ADM
+  acc.profile.unlockedMedals = (acc.profile.unlockedMedals ?? []).filter((m) =>
+    isMedalPreservedOnSeasonEnd(m.medalId, customMedals),
+  );
+  acc.profile.badges = (acc.profile.badges ?? []).filter((b) =>
+    isMedalPreservedOnSeasonEnd(b.id, customMedals),
+  );
+
+  acc.updatedAt = nowIso;
+}
+
+/**
+ * Executa o Reset Anual da Temporada de Atividades (31/12 23:59:59 Coari/AM):
+ * - MANTÉM estatísticas por jogo, contadores gerais e Pioneiros de Medalha (persistidos antes da revogação).
+ * - ZERA XP, Nível (volta ao 1) e `pointsBalance` (sem conversão em moedas).
+ * - REVOGA medalhas comuns em todo encerramento, preservando apenas as 25 especiais + customizadas/eventos do ADM.
  */
 export function executeActivitySeasonReset(options: {
   isBetaEnd?: boolean;
@@ -1454,9 +1591,19 @@ export function executeActivitySeasonReset(options: {
   const currentSeasonId = cfg.activitySeasonId ?? cfg.seasonId;
   const nextSeasonId = currentSeasonId + 1;
 
-  // Duração pós-beta: 60 dias (2 meses)
-  const durationDays = isBeta ? 60 : (cfg.activitySeasonDurationDays && cfg.activitySeasonDurationDays > 0 ? cfg.activitySeasonDurationDays : 60);
-  const { start: nStart, end: nEnd } = computeSeasonDates(new Date(nowIso), durationDays);
+  // Ciclo anual: 01/01 00:00:00 até 31/12 23:59:59.999 (horário oficial de Coari/AM, UTC-4)
+  const nextAnnual = computeNextAnnualActivitySeasonDates(
+    cfg.activitySeasonEndAt ?? cfg.seasonEndAt ?? null,
+    new Date(nowIso),
+  );
+
+  // Congela e persiste os Pioneiros de Medalha ANTES de revogar as medalhas comuns dos alunos
+  const reg = loadRegistry();
+  const allProfilesBeforeReset = Object.values(reg)
+    .map((a) => a?.profile)
+    .filter((p): p is PlayerProfile => Boolean(p));
+  const computedPioneers = computeMedalPioneers(allProfilesBeforeReset, cfg.persistedMedalPioneers);
+  const mergedPioneers = mergePersistedMedalPioneers(cfg.persistedMedalPioneers, computedPioneers);
 
   const entry: ResetHistoryEntry = {
     id: `rst_act_${Date.now()}`,
@@ -1464,70 +1611,53 @@ export function executeActivitySeasonReset(options: {
     seasonName: cfg.activitySeasonName || cfg.seasonName,
     executedAt: nowIso,
     resetXp: true,
-    reason: options.reason || (isBeta ? "Encerramento Oficial da Fase Beta" : "Reset Regular da Temporada de Atividades (2 meses)"),
+    reason:
+      options.reason ||
+      (isBeta
+        ? "Encerramento Oficial da Fase Beta"
+        : `Encerramento Anual da Temporada de Atividades (${nextAnnual.year - 1} → ${nextAnnual.year})`),
   };
 
   const nextConfig = saveAdminConfig({
     ...cfg,
     seasonId: nextSeasonId,
     activitySeasonId: nextSeasonId,
-    activitySeasonName: options.newSeasonName?.trim() || `Temporada ${nextSeasonId} de Atividades • SEMED Coari`,
-    activitySeasonStartAt: nStart.toISOString(),
-    activitySeasonEndAt: nEnd.toISOString(),
-    activitySeasonDurationDays: durationDays,
+    activitySeasonName:
+      options.newSeasonName?.trim() || `Temporada ${nextSeasonId} de Atividades (${nextAnnual.year}) • SEMED Coari`,
+    activitySeasonStartAt: nextAnnual.start.toISOString(),
+    activitySeasonEndAt: nextAnnual.end.toISOString(),
+    seasonEndAt: nextAnnual.end.toISOString(),
+    activitySeasonDurationDays: nextAnnual.durationDays,
+    activitySeasonCycleMode: "annual",
     isBetaActive: false,
+    persistedMedalPioneers: mergedPioneers,
     lastResetAt: nowIso,
-    scheduledResetAt: nEnd.toISOString(),
+    scheduledResetAt: nextAnnual.end.toISOString(),
     resetHistory: [entry, ...cfg.resetHistory].slice(0, 25),
   });
 
-  // Processa todos os alunos registrados
-  const reg = loadRegistry();
+  // Processa todos os alunos registrados preservando stats, contadores gerais e pioneiros
   const todayKey = getAuthoritativeDateKey();
   for (const key of Object.keys(reg)) {
     const acc = reg[key];
-    acc.stats = [];
-    acc.profile.seasonXp = 0;
-    acc.profile.seasonId = nextConfig.seasonId;
-    acc.profile.xp = 0;
-    acc.profile.level = 1;
-    acc.profile.wins = 0;
-    acc.profile.matchesPlayed = 0;
-    acc.profile.distinctGamesPlayed = 0;
-    acc.profile.dailyXp = 0;
-    acc.profile.dailyXpDate = todayKey;
-
-    // SYNC-06: Converte todo o saldo restante de pointsBalance em moedas antes do reset (mantém careerPoints intacto)
-    const remainingPoints = Number.isFinite(acc.profile.pointsBalance)
-      ? Math.max(0, Math.floor(acc.profile.pointsBalance!))
-      : 0;
-    if (remainingPoints > 0) {
-      acc.profile.pointsBalance = 0;
-      acc.profile.pointsSpentTotal =
-        Math.max(0, Math.floor(acc.profile.pointsSpentTotal ?? 0)) + remainingPoints;
-      awardCoins(
-        acc.profile,
-        remainingPoints,
-        `Conversão de Pontos da Temporada #${currentSeasonId}`,
-        "conversao_moedas",
-      );
-    }
-
-    if (isBeta) {
-      // No fim do Beta: revoga as 120 medalhas de atividades e preserva apenas as 25 especiais
-      acc.profile.unlockedMedals = (acc.profile.unlockedMedals ?? []).filter((m) =>
-        isMedalPreservedOnBetaEnd(m.medalId),
-      );
-      acc.profile.badges = (acc.profile.badges ?? []).filter((b) =>
-        isMedalPreservedOnBetaEnd(b.id),
-      );
-    }
-
-    acc.updatedAt = nowIso;
+    if (!acc || !acc.profile) continue;
+    applyActivitySeasonResetToAccount(
+      acc,
+      nextConfig.seasonId,
+      cfg.customMedals,
+      cfg.enabledGames,
+      nowIso,
+      todayKey,
+    );
   }
   saveRegistry(reg);
-  clearLocalStats();
+
+  // Atualiza cache de pioneiros mantendo integralmente os pioneiros persistidos
   invalidatePioneersCache();
+  const updatedProfiles = Object.values(reg)
+    .map((a) => a?.profile)
+    .filter((p): p is PlayerProfile => Boolean(p));
+  getCachedMedalPioneers(updatedProfiles, mergedPioneers);
 
   return nextConfig;
 }
@@ -1649,7 +1779,15 @@ export async function executeRankedSeasonResetAsync(options?: {
   const currentRankedSeasonId = cfg.rankedSeasonId ?? 1;
   const nextRankedSeasonId = currentRankedSeasonId + 1;
 
-  // 1. Captura o snapshot do torneio antes de limpar o armazenamento local
+  // 1. Sincroniza o ranking oficial da nuvem antes de capturar o pódio (evita pódio baseado em cache local stale)
+  if (isPlayFabConfigured()) {
+    try {
+      await syncWeeklyTournamentWithPlayFab(true);
+    } catch {
+      /* segue com o snapshot local se a nuvem estiver indisponível */
+    }
+  }
+
   let pastStoreSnapshot: any = undefined;
   if (typeof window !== "undefined") {
     try {
@@ -1719,11 +1857,26 @@ export async function executeRankedSeasonResetAsync(options?: {
     resetHistory: [entry, ...cfgWithInbox.resetHistory].slice(0, 25),
   });
 
-  // 3. Publica AdminConfig (novo rankedSeasonId + cartas do Top 5) no PlayFab ANTES de publicar troféus de Season_N no Roster
-  const syncedCfg = await pushAdminConfigToPlayFab(nextConfig, {
+  // 3. Publica AdminConfig (novo rankedSeasonId) e também o domínio "inbox" (cartas do Top 5) no PlayFab
+  // ANTES de publicar troféus de Season_N no Roster.
+  // Sem o push separado de domain: "inbox", mergeAdminConfigForCloudWrite descartaria inboxMessages por isolamento de domínio!
+  let syncedCfg = await pushAdminConfigToPlayFab(nextConfig, {
     domain: "season",
     allowSeasonChange: true,
   });
+  if ((finalization.createdMessages?.length ?? 0) > 0 || (nextConfig.inboxMessages?.length ?? 0) > 0) {
+    try {
+      const mergedWithInbox = saveAdminConfig({
+        ...syncedCfg,
+        inboxMessages: nextConfig.inboxMessages,
+      });
+      syncedCfg = await pushAdminConfigToPlayFab(mergedWithInbox, {
+        domain: "inbox",
+      });
+    } catch {
+      /* preserva syncedCfg caso falhe o push secundário */
+    }
+  }
 
   // 4. Zera pontos ranqueados no registro local e aplica os troféus automaticamente + push para o Roster na nuvem
   const reg = loadRegistry();
@@ -2187,9 +2340,10 @@ export async function syncAdminConfigFromPlayFab(sessionTicket?: string): Promis
           ? (JSON.parse(raw) as Partial<PlatformAdminConfig>)
           : {};
         if (titleRemote) {
-          const remoteRev = Math.max(0, Math.floor(Number(remote.configRevision) || 0));
+          // Precedência absoluta do TitleData (escrito apenas por ADM verificado via CloudScript):
+          // impede que alguém usando a conta legada semedvisitante sobrescreva configurações globais gravando configRevision alto em UserData.
           const titleRev = Math.max(0, Math.floor(Number(titleRemote.configRevision) || 0));
-          if (!raw || titleRev > remoteRev) {
+          if (!raw || titleRev > 0) {
             const preservedHeavy: Partial<PlatformAdminConfig> = {};
             const heavyKeys = [
               "cardsCatalog",
@@ -2821,6 +2975,23 @@ export function ensurePlayerSeasonAligned(
     }
   }
 
+  // Se o aluno está comprovadamente em uma Temporada de Atividades anterior (seasonId < cfg.seasonId),
+  // aplica o reset anual ANTES de avaliar medalhas, preservando estatísticas por jogo e contadores gerais,
+  // zerando XP/Nível/pointsBalance e criando seasonMedalBaseline.
+  // Se seasonId estiver ausente/indefinido (perfil legado), apenas sincroniza sem resetar.
+  if (typeof acc.profile.seasonId === "number" && acc.profile.seasonId < cfg.seasonId) {
+    applyActivitySeasonResetToAccount(
+      acc,
+      cfg.seasonId,
+      cfg.customMedals,
+      cfg.enabledGames,
+      authoritativeNow.toISOString(),
+      todayKey,
+    );
+  } else if (acc.profile.seasonId === undefined || acc.profile.seasonId === null) {
+    acc.profile.seasonId = cfg.seasonId;
+  }
+
   // Captura as medalhas que o aluno já possuía antes de qualquer filtragem/alinhamento
   // para impedir concessão duplicada de XP ou Pontos de Carreira na mesma função
   const preExistingMedalIds = new Set<string>(
@@ -2841,7 +3012,7 @@ export function ensurePlayerSeasonAligned(
     !isSpecialAdminAccount(acc.profile) &&
     !canAccessDailyRoutine(acc.profile, false, cfg)
   ) {
-    checkAndApplyDailyLoginPoints(acc.profile);
+    checkAndApplyDailyLoginPoints(acc.profile, getAuthoritativeNow());
   }
 
   if (acc.profile.dailyXpDate !== todayKey) {
@@ -3464,26 +3635,6 @@ export function ensurePlayerSeasonAligned(
     }
   }
 
-  if (acc.profile.seasonId !== cfg.seasonId) {
-    acc.profile.seasonId = cfg.seasonId;
-    acc.profile.seasonXp = 0;
-    acc.stats = [];
-    if (cfg.resetHistory?.[0]?.resetXp) {
-      acc.profile.xp = 0;
-      acc.profile.level = 1;
-      acc.profile.levelStageProgress = {
-        forLevel: 1,
-        matches: 0,
-        wins: 0,
-        distinctGames: [],
-      };
-      acc.profile.wins = 0;
-      acc.profile.matchesPlayed = 0;
-      acc.profile.distinctGamesPlayed = 0;
-      acc.profile.dailyXp = 0;
-    }
-  }
-
   acc.profile.totalMatches = acc.profile.matchesPlayed;
   acc.profile.stats = acc.stats;
   if (pKey) {
@@ -3767,6 +3918,10 @@ function buildAccountFromPlayFabPayload(
       parsedProfile.coinRewardedMedalIds && typeof parsedProfile.coinRewardedMedalIds === "object"
         ? parsedProfile.coinRewardedMedalIds
         : undefined,
+    seasonMedalBaseline:
+      parsedProfile.seasonMedalBaseline && typeof parsedProfile.seasonMedalBaseline === "object"
+        ? parsedProfile.seasonMedalBaseline
+        : undefined,
     achievedLevelsPoints: Array.isArray(parsedProfile.achievedLevelsPoints)
       ? parsedProfile.achievedLevelsPoints
       : [],
@@ -3774,7 +3929,9 @@ function buildAccountFromPlayFabPayload(
       ? parsedProfile.achievedTournamentTiers
       : [],
     eventProgress: parsedProfile.eventProgress,
-    isAdmin: Boolean(parsedProfile.isAdmin),
+    // Anti-auto-promoção: nunca aceita isAdmin=true vindo de UserData mutável para contas comuns
+    isAdmin: Boolean(parsedProfile.isAdmin) && isSpecialAdminAccount(parsedProfile),
+    ...(parsedProfile.lgpdConsent ? { lgpdConsent: parsedProfile.lgpdConsent } : {}),
     seasonId: parsedProfile.seasonId ?? cfg.seasonId,
     activeSessionId: parsedProfile.activeSessionId,
     activeSessionUpdatedAt: parsedProfile.activeSessionUpdatedAt,
@@ -4634,7 +4791,7 @@ export async function playfabSignIn(
       account.profile.activeSessionId = newActiveSessionId;
       account.profile.activeSessionUpdatedAt = new Date().toISOString();
       if (!canAccessDailyRoutine(account.profile, false, cfg)) {
-        checkAndApplyDailyLoginPoints(account.profile);
+        checkAndApplyDailyLoginPoints(account.profile, getAuthoritativeNow());
       }
 
       reg[account.profile.nickNormalized] = account;
@@ -5104,7 +5261,7 @@ async function pushProfileToPlayFab(
           purchasedCosmeticIds: p.purchasedCosmeticIds ?? [],
           purchasedPackCounts: mergeMonotonicCountRecords(p.purchasedPackCounts),
           storeCoinsSpentByItem: mergeMonotonicCountRecords(p.storeCoinsSpentByItem),
-          storePurchaseHistory: mergeStorePurchaseHistory(p.storePurchaseHistory),
+          storePurchaseHistory: mergeStorePurchaseHistory(p.storePurchaseHistory).slice(0, 15),
           chestsOpenedTotal: p.chestsOpenedTotal ?? 0,
           packsOpenedTotal: p.packsOpenedTotal ?? 0,
           unlockedAvatars: p.unlockedAvatars,
@@ -5137,6 +5294,7 @@ async function pushProfileToPlayFab(
             ? { retroactiveDay1GrantedAt: p.retroactiveDay1GrantedAt }
             : {}),
           ...(p.coinRewardedMedalIds ? { coinRewardedMedalIds: p.coinRewardedMedalIds } : {}),
+          ...(p.seasonMedalBaseline ? { seasonMedalBaseline: p.seasonMedalBaseline } : {}),
           achievedLevelsPoints: p.achievedLevelsPoints ?? [],
           achievedTournamentTiers: p.achievedTournamentTiers ?? [],
           scoreLedger: mergePlayerScoreLedgerEntries(
@@ -5144,7 +5302,8 @@ async function pushProfileToPlayFab(
             80,
           ),
           eventProgress: p.eventProgress,
-          isAdmin: p.isAdmin,
+          isAdmin: Boolean(p.isAdmin) && isSpecialAdminAccount(p),
+          ...(p.lgpdConsent ? { lgpdConsent: p.lgpdConsent } : {}),
           seasonId: p.seasonId,
           activeSessionId: p.activeSessionId,
           activeSessionUpdatedAt: p.activeSessionUpdatedAt,
@@ -6560,6 +6719,10 @@ export async function syncStudentRosterFromPlayFab(
               }
               return Object.keys(out).length > 0 ? out : undefined;
             })(),
+            seasonMedalBaseline:
+              parsed.seasonMedalBaseline ??
+              existing?.profile.seasonMedalBaseline ??
+              (udProf as any)?.seasonMedalBaseline,
             achievedLevelsPoints: Array.from(
               new Set([
                 ...(Array.isArray(parsed.achievedLevelsPoints) ? parsed.achievedLevelsPoints : []),
@@ -8125,6 +8288,40 @@ export async function playfabRecordMatch(args: {
           evProg.dailyCapDaysCount = (evProg.dailyCapDaysCount ?? 0) + 1;
         }
       }
+    }
+  }
+
+  // Atualiza o progresso da temporada atual dentro de `seasonMedalBaseline` (quando o aluno já passou por um reset anual)
+  if (acc.profile.seasonMedalBaseline && mode !== "x1_online") {
+    const bl = acc.profile.seasonMedalBaseline;
+    const gId = args.gameId;
+    if (!bl.seasonPlayedGames.includes(gId)) {
+      bl.seasonPlayedGames = [...bl.seasonPlayedGames, gId];
+    }
+    const prevBestLvl = bl.seasonBestLevelByGame?.[gId] ?? 0;
+    const matchLevel = args.level ?? 1;
+    if (matchLevel > prevBestLvl) {
+      bl.seasonBestLevelByGame = { ...(bl.seasonBestLevelByGame ?? {}), [gId]: matchLevel };
+    }
+    const prevBestScore = bl.seasonBestScoreByGame?.[gId] ?? 0;
+    const matchScore = args.score ?? 0;
+    if (matchScore > prevBestScore) {
+      bl.seasonBestScoreByGame = { ...(bl.seasonBestScoreByGame ?? {}), [gId]: matchScore };
+    }
+    if (
+      (args.wrong ?? 0) === 0 &&
+      isFlawlessMatch(
+        {
+          score: matchScore,
+          correct: args.correct ?? 0,
+          wrong: args.wrong ?? 0,
+          mode,
+        },
+        1,
+      ) &&
+      !bl.seasonFlawlessGames.includes(gId)
+    ) {
+      bl.seasonFlawlessGames = [...bl.seasonFlawlessGames, gId];
     }
   }
 
@@ -10601,6 +10798,8 @@ export async function syncSinglePlayerFromPlayFab(identifier: string): Promise<P
                 }
                 return Object.keys(out).length > 0 ? out : undefined;
               })(),
+              seasonMedalBaseline:
+                existing.profile.seasonMedalBaseline ?? cloudProfile.seasonMedalBaseline,
               packsOpenedTotal: Math.max(
                 existing.profile.packsOpenedTotal ?? 0,
                 cloudProfile.packsOpenedTotal ?? 0,
@@ -12137,22 +12336,42 @@ export async function playfabSaveDungeonProfileUpdate(
           (sum, m) => sum + (m.count ?? 1),
           0,
         );
-        await callPlayFabClient(
-          "UpdatePlayerStatistics",
+        const dungeonStats = [
+          { StatisticName: "XP_Total", Value: nextAcc.profile.xp },
+          { StatisticName: "Medals_Total", Value: medalsTotal },
+          { StatisticName: getSeasonXpStatName(cfg), Value: nextAcc.profile.seasonXp },
           {
-            Statistics: [
-              { StatisticName: "XP_Total", Value: nextAcc.profile.xp },
-              { StatisticName: "Medals_Total", Value: medalsTotal },
-              { StatisticName: getSeasonXpStatName(cfg), Value: nextAcc.profile.seasonXp },
-              {
-                StatisticName: getSeasonXpStatName(cfg, playerStage.id),
-                Value: nextAcc.profile.seasonXp,
-              },
-              { StatisticName: `School_${sSlug}_XP`, Value: nextAcc.profile.seasonXp },
-            ],
+            StatisticName: getSeasonXpStatName(cfg, playerStage.id),
+            Value: nextAcc.profile.seasonXp,
+          },
+          { StatisticName: `School_${sSlug}_XP`, Value: nextAcc.profile.seasonXp },
+        ];
+        const xpDelta = Math.max(0, nextAcc.profile.xp - acc.profile.xp);
+        // Usa CloudScript RecordMatchResult primeiro (compatível com "Allow client to post player statistics" desmarcado)
+        const csRes = await callPlayFabClient(
+          "ExecuteCloudScript",
+          {
+            FunctionName: "RecordMatchResult",
+            FunctionParameter: {
+              gameId: "masmorra",
+              mode: "masmorra",
+              score: xpDelta,
+              level: nextAcc.profile.level ?? 1,
+              correct: xpDelta > 0 ? 1 : 0,
+              wrong: 0,
+              earnedXp: xpDelta,
+              statistics: dungeonStats,
+            },
           },
           session.sessionTicket,
         );
+        if (csRes.error) {
+          await callPlayFabClient(
+            "UpdatePlayerStatistics",
+            { Statistics: dungeonStats },
+            session.sessionTicket,
+          );
+        }
       }
       await pushProfileToPlayFab(nextAcc, session.sessionTicket);
     } catch {
@@ -12253,7 +12472,7 @@ function buildStudentRosterCloudEntry(
     purchasedCosmeticIds: p.purchasedCosmeticIds ?? [],
     purchasedPackCounts: p.purchasedPackCounts ?? {},
     storeCoinsSpentByItem: p.storeCoinsSpentByItem ?? {},
-    storePurchaseHistory: mergeStorePurchaseHistory(p.storePurchaseHistory),
+    storePurchaseHistory: mergeStorePurchaseHistory(p.storePurchaseHistory).slice(0, 15),
     chestsOpenedTotal: p.chestsOpenedTotal ?? 0,
     packsOpenedTotal: p.packsOpenedTotal ?? 0,
     dailyCheckInCount: p.dailyCheckInCount ?? 0,
@@ -12265,6 +12484,7 @@ function buildStudentRosterCloudEntry(
       ? { retroactiveDay1GrantedAt: p.retroactiveDay1GrantedAt }
       : {}),
     ...(p.coinRewardedMedalIds ? { coinRewardedMedalIds: p.coinRewardedMedalIds } : {}),
+    ...(p.seasonMedalBaseline ? { seasonMedalBaseline: p.seasonMedalBaseline } : {}),
     ...(p.dailyMissionProgress ? { dailyMissionProgress: p.dailyMissionProgress } : {}),
     ...(p.weeklyMissionProgress ? { weeklyMissionProgress: p.weeklyMissionProgress } : {}),
     ...(p.equippedAvatar ? { equippedAvatar: p.equippedAvatar } : {}),
@@ -12289,8 +12509,8 @@ function buildStudentRosterCloudEntry(
     achievedLevelsPoints: p.achievedLevelsPoints ?? [],
     achievedTournamentTiers: p.achievedTournamentTiers ?? [],
     scoreLedger: mergePlayerScoreLedgerEntries(
-      [p.scoreLedger, getPlayerRawLedgerEntries(p.id || p.nickNormalized || p.nick, 60)],
-      60,
+      [p.scoreLedger, getPlayerRawLedgerEntries(p.id || p.nickNormalized || p.nick, 15)],
+      15,
     ),
     eventProgress: p.eventProgress,
     stats: acc.stats ?? [],

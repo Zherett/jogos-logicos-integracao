@@ -3,17 +3,19 @@ import { safeLocalStorageSet } from "./storage-guard.ts";
 
 const MUTE_KEY = "desafios-logica-muted-v1";
 
-let memoryMuted = false;
+let memoryMuted: boolean | null = null;
 
 type MuteListener = (muted: boolean) => void;
 const listeners = new Set<MuteListener>();
 
 export function isSoundMuted(): boolean {
-  if (typeof window === "undefined") return memoryMuted;
+  if (memoryMuted !== null) return memoryMuted;
+  if (typeof window === "undefined") return false;
   try {
-    return window.localStorage.getItem(MUTE_KEY) === "1";
-  } catch {
+    memoryMuted = window.localStorage.getItem(MUTE_KEY) === "1";
     return memoryMuted;
+  } catch {
+    return false;
   }
 }
 
@@ -56,9 +58,40 @@ export function useSoundMuted() {
 }
 
 let sharedCtx: AudioContext | null = null;
+let sharedNoiseBuffer: AudioBuffer | null = null;
+let audioUnlockRegistered = false;
+let userHasInteracted = false;
+
+function ensureAudioUnlockListener() {
+  if (audioUnlockRegistered || typeof window === "undefined") return;
+  audioUnlockRegistered = true;
+  const unlock = () => {
+    userHasInteracted = true;
+    if (sharedCtx && sharedCtx.state === "suspended") {
+      void sharedCtx.resume().catch(() => {});
+    }
+  };
+  window.addEventListener("pointerdown", unlock, { once: true, passive: true });
+  window.addEventListener("keydown", unlock, { once: true, passive: true });
+}
+
+function getSharedNoiseBuffer(ctx: AudioContext): AudioBuffer {
+  if (sharedNoiseBuffer && sharedNoiseBuffer.sampleRate === ctx.sampleRate) {
+    return sharedNoiseBuffer;
+  }
+  const len = Math.max(1, Math.floor(ctx.sampleRate * 1.0));
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  sharedNoiseBuffer = buf;
+  return buf;
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
+  ensureAudioUnlockListener();
   try {
     if (!sharedCtx || sharedCtx.state === "closed") {
       const AC =
@@ -66,8 +99,13 @@ function getAudioContext(): AudioContext | null {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AC) return null;
       sharedCtx = new AC();
+      sharedNoiseBuffer = null;
     }
     if (sharedCtx.state === "suspended") {
+      if (!userHasInteracted) {
+        // Evita enfileirar osciladores em contexto suspenso antes do 1º gesto (rajada em iOS/Android)
+        return null;
+      }
       void sharedCtx.resume().catch(() => {});
     }
     return sharedCtx;
@@ -95,6 +133,14 @@ export function playTone(
     gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        /* ignore */
+      }
+    };
     osc.start();
     osc.stop(ctx.currentTime + dur + 0.03);
   } catch {
@@ -430,22 +476,10 @@ function playFilteredNoise(opts: {
   const ctx = getAudioContext();
   if (!ctx) return;
   try {
-    const sampleRate = ctx.sampleRate;
-    const frameCount = Math.max(1, Math.floor(sampleRate * opts.duration));
-    const buffer = ctx.createBuffer(1, frameCount, sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < frameCount; i++) {
-      let sample = Math.random() * 2 - 1;
-      if (opts.crackle) {
-        // Modulação irregular para simular plástico/papel rasgando
-        const gate = Math.sin((i / sampleRate) * 95) * 0.45 + 0.65;
-        sample *= gate;
-      }
-      data[i] = sample;
-    }
-
+    const buffer = getSharedNoiseBuffer(ctx);
     const src = ctx.createBufferSource();
     src.buffer = buffer;
+    src.loop = true;
 
     const filter = ctx.createBiquadFilter();
     filter.type = opts.filterType ?? "bandpass";
@@ -465,8 +499,17 @@ function playFilteredNoise(opts: {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
-    src.start(start);
-    src.stop(start + opts.duration + 0.02);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        /* ignore */
+      }
+    };
+    const randomOffset = Math.random() * Math.max(0.05, buffer.duration - Math.min(opts.duration, 0.5));
+    src.start(start, randomOffset, opts.duration + 0.02);
   } catch {
     /* ignore */
   }
@@ -733,16 +776,12 @@ export function playChestLockpickTick(
       thudOsc.start(t);
       thudOsc.stop(t + 0.12);
 
-      // Corpo de madeira/caixa oca (ruído lowpass grave bem curto)
+      // Corpo de madeira/caixa oca (reutiliza buffer de ruído em cache — zero alocação por tick)
       const woodDur = 0.07;
-      const woodSamples = Math.floor(ctx.sampleRate * woodDur);
-      const woodBuf = ctx.createBuffer(1, woodSamples, ctx.sampleRate);
-      const woodData = woodBuf.getChannelData(0);
-      for (let i = 0; i < woodSamples; i++) {
-        woodData[i] = (Math.random() * 2 - 1) * Math.exp(-i / (woodSamples * 0.35));
-      }
+      const noiseBuf = getSharedNoiseBuffer(ctx);
       const woodSrc = ctx.createBufferSource();
-      woodSrc.buffer = woodBuf;
+      woodSrc.buffer = noiseBuf;
+      woodSrc.loop = true;
       const woodFilter = ctx.createBiquadFilter();
       woodFilter.type = "lowpass";
       woodFilter.frequency.setValueAtTime(isLarge ? 260 : isCompact ? 420 : 320, t);
@@ -754,24 +793,22 @@ export function playChestLockpickTick(
       woodSrc.connect(woodFilter);
       woodFilter.connect(woodGain);
       woodGain.connect(ctx.destination);
-      woodSrc.start(t);
-      woodSrc.stop(t + woodDur + 0.01);
+      woodSrc.onended = () => {
+        try { woodSrc.disconnect(); woodFilter.disconnect(); woodGain.disconnect(); } catch { /* ignore */ }
+      };
+      woodSrc.start(t, Math.random() * 0.5, woodDur + 0.01);
     }
 
-    // 2. Camada média: objetos soltos batendo nas paredes internas com pequeno atraso físico
+    // 2. Camada média: objetos soltos batendo nas paredes internas (buffer em cache)
     const rattleOffsets =
       variant === 1 ? [0.038, 0.095, 0.175] : variant === 2 ? [0.032, 0.082, 0.155, 0.21] : [0.045, 0.11, 0.19];
+    const rattleNoiseBuf = getSharedNoiseBuffer(ctx);
     rattleOffsets.forEach((offset, idx) => {
       const t = now + offset;
       const dur = 0.038;
-      const samples = Math.floor(ctx.sampleRate * dur);
-      const buf = ctx.createBuffer(1, samples, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < samples; i++) {
-        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (samples * 0.28));
-      }
       const src = ctx.createBufferSource();
-      src.buffer = buf;
+      src.buffer = rattleNoiseBuf;
+      src.loop = true;
       const bp = ctx.createBiquadFilter();
       bp.type = "bandpass";
       const centerFreq = (isLarge ? 360 : isCompact ? 620 : 480) + idx * 75 + variant * 20;
@@ -784,8 +821,10 @@ export function playChestLockpickTick(
       src.connect(bp);
       bp.connect(g);
       g.connect(ctx.destination);
-      src.start(t);
-      src.stop(t + dur + 0.01);
+      src.onended = () => {
+        try { src.disconnect(); bp.disconnect(); g.disconnect(); } catch { /* ignore */ }
+      };
+      src.start(t, Math.random() * 0.5, dur + 0.01);
     });
 
     // 3. Camada sutil: tilintar suave de moedas/itens internos (sine puro, nunca square agudo)

@@ -1044,7 +1044,12 @@ export async function syncPromoCodesToPlayFab(): Promise<boolean> {
   try {
     const deletedSet = loadDeletedPromoCleanCodes();
     const rawLocalList = loadLocalPromoCodes().filter((item) => !deletedSet.has(item.cleanCode));
-    const localList = rawLocalList.map(({ pendingCloudSync: _pending, ...rest }) => rest);
+    const archived = archiveOldClaimedPromoCodes(rawLocalList);
+    const prunedRawList = archived.remaining;
+    if (archived.archivedCount > 0) {
+      saveLocalPromoCodes(prunedRawList);
+    }
+    const localList = prunedRawList.map(({ pendingCloudSync: _pending, ...rest }) => rest);
 
     // 1. Tenta via CloudScript administrativo (TitleInternalData privado no servidor)
     const userTicket = loadStoredSession()?.sessionTicket;

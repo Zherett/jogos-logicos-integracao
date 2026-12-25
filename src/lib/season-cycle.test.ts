@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { getCoariTimeParts } from "./official-time.ts";
 import {
+  computeAnnualActivitySeasonDates,
+  computeNextAnnualActivitySeasonDates,
   computeMonthlyTournamentDates,
   computeMonthlyTournamentDatesForYearMonth,
   computeNextMonthlyTournamentDates,
@@ -15,7 +17,9 @@ import {
 } from "./season-cycle.ts";
 import {
   PRESERVED_BETA_END_MEDAL_IDS,
+  evaluatePlayerMedals,
   isMedalPreservedOnBetaEnd,
+  isMedalPreservedOnSeasonEnd,
 } from "./medals-catalog.ts";
 import {
   convertPointsToCoins,
@@ -128,6 +132,30 @@ describe("Gestão de Ciclos de Temporada (season-cycle)", () => {
     assert.equal(formatOfficialCoariDate(jan2027.end, { includeYear: false }), "31/01");
     assert.equal(formatOfficialCoariDate(fev2027.end), "28/02/2027");
   });
+
+  it("calcula ciclo anual da Temporada de Atividades (01/01 00:00 até 31/12 23:59:59.999 Coari/AM) em anos normais e bissextos", () => {
+    const y2026 = computeAnnualActivitySeasonDates(2026);
+    assert.equal(y2026.year, 2026);
+    assert.equal(y2026.durationDays, 365);
+    assert.equal(y2026.start.toISOString(), "2026-01-01T04:00:00.000Z");
+    assert.equal(y2026.end.toISOString(), "2027-01-01T03:59:59.999Z");
+    assert.equal(formatOfficialCoariDate(y2026.end), "31/12/2026");
+
+    const y2028 = computeAnnualActivitySeasonDates(2028);
+    assert.equal(y2028.year, 2028);
+    assert.equal(y2028.durationDays, 366);
+    assert.equal(y2028.end.toISOString(), "2029-01-01T03:59:59.999Z");
+    assert.equal(formatOfficialCoariDate(y2028.end), "31/12/2028");
+
+    // Virada automática de 31/12/2026 para 01/01/2027 -> 31/12/2027
+    const nextFrom2026 = computeNextAnnualActivitySeasonDates(
+      y2026.end.toISOString(),
+      new Date("2027-01-01T04:00:05.000Z"),
+    );
+    assert.equal(nextFrom2026.year, 2027);
+    assert.equal(formatOfficialCoariDate(nextFrom2026.start), "01/01/2027");
+    assert.equal(formatOfficialCoariDate(nextFrom2026.end), "31/12/2027");
+  });
 });
 
 describe("Regras do Reset de Temporada e Economia de Moedas", () => {
@@ -155,7 +183,104 @@ describe("Regras do Reset de Temporada e Economia de Moedas", () => {
 
     for (const revokedId of revokedSample) {
       assert.equal(isMedalPreservedOnBetaEnd(revokedId), false, `Deveria revogar ${revokedId}`);
+      assert.equal(isMedalPreservedOnSeasonEnd(revokedId), false, `Deveria revogar ${revokedId} no reset anual`);
     }
+
+    // Medalhas customizadas / de evento criadas pelo ADM são preservadas em todo reset anual
+    assert.equal(
+      isMedalPreservedOnSeasonEnd("custom_olimpiada_2026"),
+      true,
+      "Medalha com prefixo custom_ deve ser preservada",
+    );
+    assert.equal(
+      isMedalPreservedOnSeasonEnd("evt_semana_matematica"),
+      true,
+      "Medalha com prefixo evt_ deve ser preservada",
+    );
+    assert.equal(
+      isMedalPreservedOnSeasonEnd("medalha_especial_adm", [{ id: "medalha_especial_adm", category: "evento" }]),
+      true,
+      "Medalha presente em customMedals deve ser preservada",
+    );
+  });
+
+  it("evita re-desbloqueio fantasma de medalhas comuns após reset anual quando acc.stats e contadores gerais são preservados", () => {
+    const profileAfterReset: PlayerProfile = {
+      id: "p_baseline_test",
+      nick: "AlunoBaseline",
+      nickNormalized: "alunobaseline",
+      full_name: "ALUNO BASELINE",
+      school: "Escola Coari",
+      grade: "7º Ano",
+      birthdate: "2013-05-10",
+      xp: 0,
+      seasonXp: 0,
+      level: 1,
+      wins: 25,
+      matchesPlayed: 30,
+      distinctGamesPlayed: 4,
+      badges: [],
+      seasonId: 2,
+      unlockedMedals: [{ medalId: "beta_tester_bronze", unlockedAt: "2026-06-01T10:00:00.000Z" }],
+      seasonMedalBaseline: {
+        seasonId: 2,
+        resetAt: "2027-01-01T04:00:00.000Z",
+        matchesPlayed: 30,
+        wins: 25,
+        normalMatches: 30,
+        dailyMissionsCompleted: 10,
+        weeklyMissionsCompleted: 5,
+        x1Wins: 5,
+        x1Matches: 8,
+        x1SameSchoolWins: 2,
+        x1OtherSchoolWins: 3,
+        lifetimeCoins: 500,
+        coinsSpentTotal: 200,
+        cosmeticsPurchasedCount: 3,
+        chestsOpenedTotal: 4,
+        byGame: {
+          logica: { plays: 20, wins: 18, flawlessWins: 5 },
+          memoria: { plays: 10, wins: 7, flawlessWins: 2 },
+        },
+        seasonPlayedGames: [],
+        seasonFlawlessGames: [],
+        seasonBestLevelByGame: {},
+        seasonBestScoreByGame: {},
+      },
+    };
+
+    const historicalStats = [
+      {
+        game_id: "logica" as const,
+        mode: "solo" as const,
+        plays: 20,
+        wins: 18,
+        best_score: 450,
+        best_level: 3,
+        flawless_wins: 5,
+      },
+      {
+        game_id: "memoria" as const,
+        mode: "solo" as const,
+        plays: 10,
+        wins: 7,
+        best_score: 600,
+        best_level: 3,
+        flawless_wins: 2,
+      },
+    ];
+
+    // No primeiro login após o reset (0 partidas na nova temporada), nenhuma medalha comum pode ser re-concedida!
+    const newlyAwarded = evaluatePlayerMedals(
+      { profile: profileAfterReset, stats: historicalStats },
+      undefined,
+      new Date("2027-01-02T12:00:00.000Z"),
+    );
+    assert.equal(
+      newlyAwarded.length,
+      0,
+      `Nenhuma medalha comum deveria re-desbloquear sem jogar na nova temporada (recebeu: ${newlyAwarded.map((m) => m.id).join(", ")})`,
+    );
   });
 
   it("converte saldo de pontos em moedas debitando pointsBalance sem reduzir careerPoints", () => {

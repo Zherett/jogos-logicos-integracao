@@ -8,10 +8,14 @@ interface Props {
   /** Current total score of the run; deltas are credited to the active team.
    *  Omit it when the game credits the session manually. */
   score?: number;
+  /** When true (default during an active scored round), locks manual team switching to prevent rival sabotage. */
+  lockSwitch?: boolean;
 }
 
-export function TeamScoreBar({ session, score }: Props) {
+export function TeamScoreBar({ session, score, lockSwitch }: Props) {
   const prev = useRef(score ?? 0);
+  const latestScoreRef = useRef(score);
+  latestScoreRef.current = score;
   const creditRef = useRef(session.credit);
   creditRef.current = session.credit;
 
@@ -22,8 +26,19 @@ export function TeamScoreBar({ session, score }: Props) {
     if (delta) creditRef.current(delta);
   }, [score]);
 
+  // Flush final delta caso o componente seja desmontado no mesmo frame do último ponto
+  useEffect(() => {
+    return () => {
+      const finalScore = latestScoreRef.current;
+      if (finalScore === undefined) return;
+      const delta = finalScore - prev.current;
+      prev.current = finalScore;
+      if (delta) creditRef.current(delta);
+    };
+  }, []);
 
   if (!session.activeSession) return null;
+  const isSwitchLocked = lockSwitch ?? score !== undefined;
 
   return (
     <div className="rounded-2xl border bg-card px-3 py-2 shadow-sm">
@@ -33,15 +48,22 @@ export function TeamScoreBar({ session, score }: Props) {
         </span>
         {session.order.map((t, i) => {
           const c = TEAM_COLOR_CLASSES[teamColor(t)];
+          const isCurrent = i === session.current;
           return (
             <button
               key={t + i}
               type="button"
-              onClick={() => session.setCurrent(i)}
+              disabled={isSwitchLocked && !isCurrent}
+              onClick={() => {
+                if (isSwitchLocked) return;
+                session.setCurrent(i);
+              }}
               className={`shrink-0 rounded-xl border-2 px-2.5 py-1 text-left transition-all ${
-                i === session.current
+                isCurrent
                   ? `${c.chip} border-transparent shadow-md scale-[1.03]`
-                  : "border-border bg-background hover:bg-secondary"
+                  : isSwitchLocked
+                    ? "border-border/60 bg-background/60 opacity-70 cursor-default"
+                    : "border-border bg-background hover:bg-secondary"
               }`}
             >
               <div className="font-display text-xs font-bold leading-tight">

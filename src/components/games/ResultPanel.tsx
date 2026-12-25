@@ -16,6 +16,7 @@ import { type GameId } from "@/lib/game-storage";
 import { computeMatchDisplayXp } from "@/lib/player-profile";
 import { usePlayerAuth } from "@/lib/player-auth";
 import { getActiveEventBonuses } from "@/lib/custom-events";
+import { computeRankedMatchBasePoints, RANKED_FULL_POINTS_MIN_CORRECT } from "@/lib/weekly-tournament";
 import { getAuthoritativeNow } from "@/lib/playfab";
 
 interface Props {
@@ -155,8 +156,9 @@ export function ResultPanel({
         );
         const rankedMult = eventBonuses.rankedMultiplier ?? 1;
         const hasRealEffort = correct + wrong >= 1 || score > 0;
-        const basePts = hasRealEffort ? Math.max(1, 10 - wrong) : 0;
+        const basePts = hasRealEffort ? computeRankedMatchBasePoints(correct, wrong, score) : 0;
         const finalPts = hasRealEffort ? Math.round(basePts * rankedMult) : 0;
+        const limitedByEffort = hasRealEffort && correct < RANKED_FULL_POINTS_MIN_CORRECT;
         return (
           <div className="mt-4 rounded-2xl border-2 border-primary/40 bg-gradient-to-r from-primary/15 via-accent/10 to-primary/15 p-3.5 text-center shadow-xs">
             <div className="flex items-center justify-center gap-1.5 text-xs font-black uppercase tracking-wider text-primary">
@@ -166,9 +168,11 @@ export function ResultPanel({
               +{finalPts} {finalPts === 1 ? "Ponto" : "Pontos"} Ranqueados
             </div>
             <div className="text-xs text-muted-foreground mt-0.5">
-              {hasRealEffort
-                ? `10 pontos base - ${wrong} ${wrong === 1 ? "erro" : "erros"} (mínimo garantido de 1 pt)`
-                : "Partida encerrada sem respostas (0 pts ranqueados)"}
+              {!hasRealEffort
+                ? "Partida encerrada sem respostas (0 pts ranqueados)"
+                : limitedByEffort
+                  ? `Esforço proporcional (${correct}/${RANKED_FULL_POINTS_MIN_CORRECT} acertos p/ nota máxima) • ${wrong} ${wrong === 1 ? "erro" : "erros"}`
+                  : `10 pontos base - ${wrong} ${wrong === 1 ? "erro" : "erros"} (mínimo garantido de 1 pt)`}
               {hasRealEffort && rankedMult > 1 && (
                 <span className="ml-1 text-amber-500 font-bold">
                   • ⚡ Evento {rankedMult}x Ativo!

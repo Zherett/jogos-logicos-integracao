@@ -171,4 +171,36 @@ describe("Detecção de Pioneiros de Medalhas (medal-pioneers)", () => {
     const second = getCachedMedalPioneers([updatedStudent]);
     assert.equal(second["complete_1_game"]?.studentNick, "aluno_1");
   });
+
+  it("preserva pioneiros persistidos após revogação de medalhas comuns no reset anual e impede sobrescrita por aluno mais recente", () => {
+    invalidatePioneersCache();
+    const originalPioneerStudent = createMockPlayer({
+      id: "s_orig",
+      nick: "pioneiro_2026",
+      full_name: "PIONEIRO ORIGINAL",
+      unlockedMedals: [{ medalId: "lvl_2", unlockedAt: "2026-04-10T10:00:00.000Z" }],
+    });
+
+    // Antes do reset: captura o mapa de pioneiros persistidos
+    const persisted = computeMedalPioneers([originalPioneerStudent]);
+    assert.equal(persisted["lvl_2"]?.studentNick, "pioneiro_2026");
+
+    // Após o reset anual: medalha comum revogada do pioneiro original e conquistada em 2027 por outro aluno
+    const afterResetOriginal = createMockPlayer({
+      id: "s_orig",
+      nick: "pioneiro_2026",
+      full_name: "PIONEIRO ORIGINAL",
+      unlockedMedals: [],
+    });
+    const newSeasonStudent = createMockPlayer({
+      id: "s_new",
+      nick: "aluno_2027",
+      full_name: "ALUNO NOVA TEMPORADA",
+      unlockedMedals: [{ medalId: "lvl_2", unlockedAt: "2027-01-05T15:00:00.000Z" }],
+    });
+
+    const merged = getCachedMedalPioneers([afterResetOriginal, newSeasonStudent], persisted);
+    assert.equal(merged["lvl_2"]?.studentNick, "pioneiro_2026");
+    assert.equal(merged["lvl_2"]?.studentId, "s_orig");
+  });
 });

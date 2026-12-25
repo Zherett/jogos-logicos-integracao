@@ -5,6 +5,7 @@ import type { RankedMilestoneReward } from "@/lib/game-codes";
 import { mergeWithDefaultCardPacks, type CardPackDefinition } from "@/lib/cards-catalog";
 import {
   countUnlockedTournamentRanks,
+  getMilestoneRequiredPoints,
   getRankedMilestoneKey,
   RANKED_MASTERY_MEDAL_BY_RANK,
   TOURNAMENT_RANKS,
@@ -209,6 +210,10 @@ export function RankedPathTrack({
   const selectedMastery = selectedRank ? RANKED_MASTERY_MEDAL_BY_RANK[selectedRank.id] : undefined;
   const selectedReward = selectedRank ? rewardsMap?.[selectedRank.id] : undefined;
   const selectedUnlocked = selectedRank ? unlockedIds.has(selectedRank.id) : false;
+  const selectedRequiredForClaim = selectedRank ? getMilestoneRequiredPoints(selectedRank) : 1;
+  const selectedClaimable = selectedRank
+    ? selectedUnlocked && currentPoints >= selectedRequiredForClaim
+    : false;
   const selectedClaimed = selectedRank
     ? claimedSet.has(getRankedMilestoneKey(seasonId, selectedRank.id))
     : false;
@@ -351,7 +356,7 @@ export function RankedPathTrack({
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-3 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-300">
                       <Lock className="h-3 w-3" /> Em breve
                     </span>
-                  ) : selectedUnlocked ? (
+                  ) : selectedClaimable ? (
                     <Button
                       type="button"
                       size="sm"

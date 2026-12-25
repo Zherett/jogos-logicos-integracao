@@ -19,11 +19,18 @@ function randomPoints(count: number, range: number): Point[] {
   const used = new Set<string>();
   const pts: Point[] = [];
   const lo = -range, hi = range;
-  while (pts.length < count) {
+  const minDist = range >= 15 ? 3 : 2;
+  let attempts = 0;
+  while (pts.length < count && attempts < 400) {
+    attempts++;
     const x = rng(lo, hi);
     const y = rng(lo, hi);
     const k = `${x},${y}`;
     if (used.has(k)) continue;
+    // Evita sobreposição visual dos círculos no SVG (relaxa após 250 tentativas caso range seja muito pequeno)
+    if (attempts < 250 && pts.some((p) => Math.hypot(x - p.x, y - p.y) < minDist)) {
+      continue;
+    }
     used.add(k);
     pts.push({ x, y, label: LETTERS[pts.length] });
   }

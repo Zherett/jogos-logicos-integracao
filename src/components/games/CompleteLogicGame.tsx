@@ -156,7 +156,7 @@ export function CompleteLogicGame({ onExit, onStatsChange, isRanked }: Props) {
       playCorrect();
       setCorrect((c) => c + 1);
       setStreak((s) => s + 1);
-      if (bonusOn && answerBonus.current < MAX_BONUS) {
+      if (bonusOn && !isRanked && answerBonus.current < MAX_BONUS) {
         const add = Math.min(BONUS_PER_CORRECT, MAX_BONUS - answerBonus.current);
         answerBonus.current += add;
         clock.addBonus(add);
@@ -172,7 +172,8 @@ export function CompleteLogicGame({ onExit, onStatsChange, isRanked }: Props) {
     let msg: string | null = null;
     if (nextStage >= PER_LEVEL) {
       const perfect = hits === PER_LEVEL;
-      const addedPerfectBonus = perfect && bonusOn ? clock.addBonus(LEVEL_PERFECT_BONUS) : 0;
+      const addedPerfectBonus =
+        perfect && bonusOn && !isRanked ? clock.addBonus(LEVEL_PERFECT_BONUS) : 0;
       if (level < MAX_LEVEL) {
         newLevel = level + 1;
         msg = `Nível ${newLevel}!`;
@@ -291,9 +292,12 @@ export function CompleteLogicGame({ onExit, onStatsChange, isRanked }: Props) {
                       key={i}
                       type="number"
                       inputMode="numeric"
-                      autoFocus
+                      autoFocus={typeof window === "undefined" || !window.matchMedia?.("(pointer: coarse)").matches}
                       value={numVal}
                       disabled={!!feedback}
+                      onFocus={(e) => {
+                        e.currentTarget.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+                      }}
                       onChange={(e) => setNumVal(e.target.value)}
                       onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
                       aria-label="Número que falta"
@@ -311,7 +315,7 @@ export function CompleteLogicGame({ onExit, onStatsChange, isRanked }: Props) {
                       e.preventDefault();
                       if (feedback) return;
                       const v = e.dataTransfer.getData("text/plain");
-                      if (v) setOpVal(v);
+                      if (v && question.options.includes(v)) setOpVal(v);
                     }}
                     onClick={() => {
                       if (!feedback) setOpVal(null);

@@ -132,15 +132,18 @@ export function CartesianGame({ onExit, onStatsChange, isRanked }: Props) {
     if (ok) {
       playCorrect();
       setCorrect((c) => c + 1);
-      if (bonusOn) clock.addBonus();
+      if (bonusOn && !isRanked) clock.addBonus();
       const next = streak + 1;
       if (next >= LEVEL_UP_STREAK && level < MAX_LEVEL) {
         const nl = level + 1;
-        setLevel(nl);
         setStreak(0);
         setShowLevelUp(nl);
-        schedule(() => setShowLevelUp(null), 1100);
-        schedule(() => { nextQuestion(nl); lockRef.current = false; }, 700);
+        schedule(() => {
+          setShowLevelUp(null);
+          setLevel(nl);
+          nextQuestion(nl);
+          lockRef.current = false;
+        }, 1100);
         return;
       }
       setStreak(next);

@@ -98,6 +98,7 @@ function evaluate(tokens: Token[]): Val {
 export function checkAnswer(q: CQuestion, num: number | null, op: string | null): boolean {
   if (q.hasNum && (num === null || !Number.isFinite(num))) return false;
   if (q.hasOp && !op) return false;
+  if (q.hasOp && q.options.length > 0 && !q.options.includes(op as string)) return false;
   const filled: Token[] = q.tokens.map((t) =>
     t.t === "slotNum" ? { t: "num", v: num as number } : t.t === "slotOp" ? { t: "op", v: op as string } : t,
   );
@@ -167,12 +168,28 @@ function level1(): CQuestion {
       const [c, o2, d] = cmpTriple(connective === "e");
       const a = rng(0, 15);
       const b = Math.random() < 0.2 ? a : rng(0, 15);
+      const res = Math.random() < 0.5;
       const missing: Token[] = [N(a), SO, N(b)];
       const fixed: Token[] = [N(c), O(o2), N(d)];
       const tokens = Math.random() < 0.5
         ? [...missing, O(connective), ...fixed]
         : [...fixed, O(connective), ...missing];
-      q = build(1, tokens, Math.random() < 0.5, [...CMP, pick(ARITH)]);
+      // Para res === false, oferece apenas 1 comparador falso + 1 comparador verdadeiro + 2 aritméticos
+      // para garantir unicidade sem enviesar 100% para res === true.
+      if (!res) {
+        const evalCmp = (cmpOp: string) =>
+          cmpOp === "<" ? a < b : cmpOp === ">" ? a > b : a === b;
+        const falseCmps = CMP.filter((cmpOp) => !evalCmp(cmpOp));
+        const trueCmps = CMP.filter((cmpOp) => evalCmp(cmpOp));
+        const arithDistract = shuffle([...ARITH]).slice(0, 2);
+        if (falseCmps.length > 0 && trueCmps.length > 0) {
+          q = build(1, tokens, false, [pick(falseCmps), pick(trueCmps), ...arithDistract]);
+        } else {
+          q = build(1, tokens, true, [...CMP, pick(ARITH)]);
+        }
+      } else {
+        q = build(1, tokens, true, [...CMP, pick(ARITH)]);
+      }
     }
     if (uniqueOp(q)) return q;
   }
@@ -205,15 +222,18 @@ function level3(): CQuestion {
   if (Math.random() < 0.5) {
     const op = pick(ARITH);
     const [a, b, c] = arithPair(op);
-    const distract = shuffle([...CMP, ...LOGIC]).slice(0, 3);
+    // Usa os demais operadores aritméticos como distratores reais (em vez de apenas comparadores/lógicos óbvios)
+    const otherArith = shuffle(ARITH.filter((x) => x !== op));
     return Math.random() < 0.5
-      ? build(3, [N(a), SO, SN], c, [op, ...distract])
-      : build(3, [SN, SO, N(b)], c, [op, ...distract]);
+      ? build(3, [N(a), SO, SN], c, [op, ...otherArith])
+      : build(3, [SN, SO, N(b)], c, [op, ...otherArith]);
   }
-  const op = pick(LOGIC);
-  const leftTruth = op === "e";
+  // Evita curto-circuito booleano trivial (ex.: V ou _ = V ou F e _ = F aceitaria qualquer número):
+  // quando lado esquerdo é V, exige resultado F (força 'e' + lado direito F);
+  // quando lado esquerdo é F, exige resultado V (força 'ou' + lado direito V).
+  const leftTruth = Math.random() < 0.5;
   const [a, o1, b] = cmpTriple(leftTruth);
-  const res = Math.random() < 0.5;
+  const res = !leftTruth;
   const c = rng(1, 11);
   const o2 = pick(["<", ">"]);
   // No meio de duas sentenças lógicas completas, somente 'e' ou 'ou' são válidos

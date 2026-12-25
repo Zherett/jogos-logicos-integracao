@@ -605,7 +605,7 @@ describe("Regressão da Auditoria Profunda Pré-Lançamento (Waves 1-4)", () => 
     assert.equal(consecutiveProf.streakDays, 3);
     assert.equal(resConsecutive.medalCoinsAwarded, 5, "Dia 3 consecutivo concede medalha bronze (+5 moedas)");
 
-    // 4. SYNC-06: executeActivitySeasonReset converte saldo remanescente de pointsBalance em moedas preservando careerPoints
+    // 4. SYNC-06: executeActivitySeasonReset zera pointsBalance sem converter em moedas, preservando careerPoints, coins, stats e pioneiros
     const prevReg = loadRegistry();
     saveRegistry({
       stu_conv: {
@@ -620,18 +620,54 @@ describe("Regressão da Auditoria Profunda Pré-Lançamento (Waves 1-4)", () => 
           lifetimeCoins: 40,
           peakCoins: 40,
           coinsSpentTotal: 0,
+          wins: 7,
+          matchesPlayed: 12,
+          distinctGamesPlayed: 2,
+          unlockedMedals: [
+            { medalId: "game_logica_matches_10", unlockedAt: "2026-08-01T10:00:00.000Z" },
+            { medalId: "tournament_top_1_gold", unlockedAt: "2026-08-02T10:00:00.000Z" },
+          ],
         }),
-        stats: [],
+        stats: [
+          {
+            game_id: "logica",
+            mode: "solo",
+            plays: 12,
+            wins: 7,
+            best_score: 300,
+            best_level: 3,
+            flawless_wins: 2,
+          },
+        ],
         unlocked: [],
         updatedAt: new Date().toISOString(),
       },
     });
-    executeActivitySeasonReset({ isBetaEnd: false, reason: "Teste SYNC-06" });
+    const resetCfg = executeActivitySeasonReset({ isBetaEnd: false, reason: "Teste SYNC-06" });
     const afterReg = loadRegistry();
-    const convProf = afterReg["stu_conv"].profile;
-    assert.equal(convProf.pointsBalance, 0, "Saldo de pontos deve ser zerado na conversão");
-    assert.equal(convProf.coins, 360, "Saldo anterior (40) + 320 pontos convertidos = 360 moedas");
+    const convAcc = afterReg["stu_conv"];
+    const convProf = convAcc.profile;
+    assert.equal(convProf.pointsBalance, 0, "Saldo de pontos deve ser zerado no encerramento da temporada");
+    assert.equal(convProf.coins, 40, "Moedas não devem ser alteradas (conversão de pontos em moedas foi removida)");
     assert.equal(convProf.careerPoints, 900, "Hall da Fama (careerPoints) deve permanecer intacto");
+    assert.equal(convAcc.stats.length, 1, "Estatísticas por jogo devem permanecer intactas");
+    assert.equal(convProf.matchesPlayed, 12, "Contador geral de partidas deve permanecer intacto");
+    assert.equal(convProf.wins, 7, "Contador geral de vitórias deve permanecer intacto");
+    assert.equal(
+      (convProf.unlockedMedals ?? []).some((m) => m.medalId === "game_logica_matches_10"),
+      false,
+      "Medalha comum deve ser revogada",
+    );
+    assert.equal(
+      (convProf.unlockedMedals ?? []).some((m) => m.medalId === "tournament_top_1_gold"),
+      true,
+      "Medalha especial deve ser preservada",
+    );
+    assert.equal(
+      resetCfg.persistedMedalPioneers?.["game_logica_matches_10"]?.studentNick,
+      "ConvStu",
+      "Pioneiro da medalha revogada deve ser mantido permanentemente",
+    );
     saveRegistry(prevReg);
 
     saveAdminConfig(DEFAULT_ADMIN_CONFIG);

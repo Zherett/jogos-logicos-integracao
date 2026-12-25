@@ -35,8 +35,8 @@ export function FractionPizza({ parts, selected, onToggle, label, state = "idle"
       )}
       <svg
         viewBox="0 0 100 100"
-        style={{ width: size, height: size }}
-        className="max-w-[42vw] drop-shadow-md"
+        style={{ width: size }}
+        className="aspect-square h-auto max-w-[42vw] drop-shadow-md"
         role="img"
         aria-label={`Pizza com ${parts} partes`}
       >

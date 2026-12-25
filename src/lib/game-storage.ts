@@ -91,12 +91,33 @@ export const DEFAULT_STATS: AllStats = {
   spacequest: { bestScore: 0, bestLevel: 1 },
 };
 
+function sanitizeNonNegativeInt(val: unknown, fallback = 0): number {
+  const n = typeof val === "number" ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(fallback, Math.floor(n));
+}
+
 export function loadStats(): AllStats {
   if (typeof window === "undefined") return { ...DEFAULT_STATS };
   try {
     const raw = window.localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULT_STATS };
-    return { ...DEFAULT_STATS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw) as Record<string, Partial<GameStats> | undefined>;
+    const sanitized: AllStats = { ...DEFAULT_STATS };
+    if (parsed && typeof parsed === "object") {
+      for (const id of ALL_GAME_IDS) {
+        const entry = parsed[id];
+        if (entry && typeof entry === "object") {
+          const plays = entry.plays !== undefined ? sanitizeNonNegativeInt(entry.plays, 0) : undefined;
+          sanitized[id] = {
+            bestScore: sanitizeNonNegativeInt(entry.bestScore, 0),
+            bestLevel: sanitizeNonNegativeInt(entry.bestLevel, 1),
+            ...(plays !== undefined ? { plays } : {}),
+          };
+        }
+      }
+    }
+    return sanitized;
   } catch {
     return { ...DEFAULT_STATS };
   }
@@ -118,8 +139,8 @@ export function clearLocalStats() {
 }
 
 export function updateBest(id: GameId, score: number, level: number): AllStats {
-  const safeScore = Math.max(0, score);
-  const safeLevel = Math.max(1, level);
+  const safeScore = sanitizeNonNegativeInt(score, 0);
+  const safeLevel = sanitizeNonNegativeInt(level, 1);
   const cur = loadStats();
   const next: AllStats = {
     ...cur,
@@ -138,7 +159,8 @@ function loadAllLast(): AllLastMatches {
   try {
     const raw = window.localStorage.getItem(LAST_KEY);
     if (!raw) return {};
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as AllLastMatches) : {};
   } catch {
     return {};
   }
@@ -148,13 +170,24 @@ export function loadLastMatch(id: GameId): LastMatch | null {
   return loadAllLast()[id] ?? null;
 }
 
+export function clearLastMatch(id: GameId): void {
+  if (typeof window === "undefined") return;
+  const all = loadAllLast();
+  if (!(id in all)) return;
+  delete all[id];
+  safeLocalStorageSet(LAST_KEY, JSON.stringify(all));
+}
+
 export function saveLastMatch(id: GameId, match: Omit<LastMatch, "at"> & { at?: number }) {
   if (typeof window === "undefined") return;
   const all = loadAllLast();
   const full: LastMatch = {
     ...match,
-    score: Math.max(0, match.score),
-    at: match.at ?? Date.now(),
+    score: sanitizeNonNegativeInt(match.score, 0),
+    correct: sanitizeNonNegativeInt(match.correct, 0),
+    wrong: sanitizeNonNegativeInt(match.wrong, 0),
+    level: sanitizeNonNegativeInt(match.level, 1),
+    at: Number.isFinite(match.at) ? (match.at as number) : Date.now(),
   };
   all[id] = full;
   safeLocalStorageSet(LAST_KEY, JSON.stringify(all));
